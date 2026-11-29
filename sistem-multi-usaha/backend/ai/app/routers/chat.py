@@ -41,7 +41,8 @@ def list_conversations(claims: Claims = Depends(get_claims), db: Session = Depen
         SELECT id, title, waktu_mulai AS created_at FROM chat_sessions
         WHERE owner_id = :owner_id ORDER BY id DESC LIMIT 100
     """), {"owner_id": claims.owner_id}).mappings().all()
-    return {"conversations": [dict(row) for row in rows]}
+    items = [dict(row) for row in rows]
+    return {"status": "success", "conversations": items, "data": {"conversations": items}}
 
 
 @router.get("/conversations/{conversation_id}/messages")
@@ -55,4 +56,5 @@ def list_messages(conversation_id: int, claims: Claims = Depends(get_claims), db
         SELECT id, peran AS role, isi AS content, waktu AS created_at
         FROM chat_messages WHERE session_id = :id ORDER BY id
     """), {"id": conversation_id}).mappings().all()
-    return {"messages": [dict(row) for row in rows]}
+    items = [dict(row) for row in rows]
+    return {"status": "success", "messages": items, "data": {"messages": items}}

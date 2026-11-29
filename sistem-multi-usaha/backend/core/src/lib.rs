@@ -265,7 +265,9 @@ pub fn build_app(
         // ==================== 8. MODUL AI & ANALYTICS ====================
         .route("/api/ai/chat", post(ai::chat_ai))
         .route("/ai/chat", post(ai::chat_ai))
+        .route("/api/ai/conversations", get(ai::list_conversations))
         .route("/ai/conversations", get(ai::list_conversations))
+        .route("/api/ai/conversations/:id/messages", get(ai::list_messages))
         .route("/ai/conversations/:id/messages", get(ai::list_messages))
         .route("/api/ai/forecast/:unit_id", get(ai::get_forecast))
         .route(
@@ -273,6 +275,7 @@ pub fn build_app(
             get(ai::get_product_forecast),
         )
         .route("/api/ai/anomali", get(ai::get_anomali))
+        .route("/api/ai/anomali/resolve", post(ai::resolve_anomali))
         .route("/api/ai/reallocation", get(ai::get_reallocation))
         .route("/api/ai/portfolio", get(ai::get_portfolio))
         .route("/api/ai/what-if", post(ai::what_if))

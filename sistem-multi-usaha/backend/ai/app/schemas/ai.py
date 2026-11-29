@@ -83,6 +83,7 @@ class ReallocationItem(BaseModel):
 
 class AnomaliItem(BaseModel):
     id: int
+    anomaly_key: str
     unit_id: int
     unit_kasus: str
     unit_pembanding: str
@@ -91,6 +92,12 @@ class AnomaliItem(BaseModel):
     deskripsi: str
     potensi_kerugian: str
     waktu_deteksi: datetime
+    is_diselesaikan: bool = False
+
+
+class ResolveAnomalyRequest(BaseModel):
+    anomaly_key: str = Field(min_length=3, max_length=160)
+    resolved: bool = True
 
 
 class PortfolioItem(BaseModel):

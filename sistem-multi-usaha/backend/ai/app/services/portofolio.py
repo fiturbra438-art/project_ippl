@@ -21,13 +21,25 @@ def _unit_rows(db: Session, owner_id: int) -> list[dict]:
         text(
             """
             WITH current_period AS (
-                SELECT t.unit_id, SUM(t.total)::float AS total
+                SELECT t.unit_id,
+                       SUM(
+                           GREATEST(
+                               t.total - COALESCE((SELECT SUM(r.jumlah) FROM transaction_refunds r WHERE r.transaction_id = t.id), 0),
+                               0
+                           )
+                       )::float AS total
                 FROM transactions t
                 WHERE t.status = 'selesai'
                   AND t.tanggal >= CURRENT_DATE - INTERVAL '30 days'
                 GROUP BY t.unit_id
             ), previous_period AS (
-                SELECT t.unit_id, SUM(t.total)::float AS total
+                SELECT t.unit_id,
+                       SUM(
+                           GREATEST(
+                               t.total - COALESCE((SELECT SUM(r.jumlah) FROM transaction_refunds r WHERE r.transaction_id = t.id), 0),
+                               0
+                           )
+                       )::float AS total
                 FROM transactions t
                 WHERE t.status = 'selesai'
                   AND t.tanggal >= CURRENT_DATE - INTERVAL '60 days'

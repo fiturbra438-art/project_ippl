@@ -8,3 +8,4 @@ pydantic
 PyJWT>=2.8
 httpx
 pytest
+google-genai>=3.5.0

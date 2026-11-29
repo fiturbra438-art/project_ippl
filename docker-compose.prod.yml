@@ -8,6 +8,7 @@ services:
     ports: !reset []
     networks:
       - internal_net
+      - ai_egress_net
 
   backend-core:
     ports: !reset []
@@ -52,6 +53,8 @@ networks:
     driver: bridge
     internal: true
   edge_net:
+    driver: bridge
+  ai_egress_net:
     driver: bridge
 
 volumes:

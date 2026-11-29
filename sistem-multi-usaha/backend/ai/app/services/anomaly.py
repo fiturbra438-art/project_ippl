@@ -10,9 +10,53 @@ def _rupiah(value: float) -> str:
     return f"Rp {value:,.0f}".replace(",", ".")
 
 
+def _resolved_keys(db: Session, owner_id: int) -> set[str]:
+    try:
+        rows = db.execute(
+            text(
+                "SELECT anomaly_key FROM ai_anomaly_resolutions WHERE owner_id = :owner_id"
+            ),
+            {"owner_id": owner_id},
+        ).scalars().all()
+        return {str(k) for k in rows}
+    except Exception:
+        return set()
+
+
+def resolve_anomaly(
+    db: Session, owner_id: int, resolved_by: str, anomaly_key: str, resolved: bool
+) -> dict:
+    if resolved:
+        db.execute(
+            text(
+                """
+                INSERT INTO ai_anomaly_resolutions (owner_id, anomaly_key, resolved_by, resolved_at)
+                VALUES (:owner_id, :anomaly_key, :resolved_by, now())
+                ON CONFLICT (owner_id, anomaly_key)
+                DO UPDATE SET resolved_by = EXCLUDED.resolved_by, resolved_at = now()
+                """
+            ),
+            {
+                "owner_id": owner_id,
+                "anomaly_key": anomaly_key,
+                "resolved_by": resolved_by,
+            },
+        )
+    else:
+        db.execute(
+            text(
+                "DELETE FROM ai_anomaly_resolutions WHERE owner_id = :owner_id AND anomaly_key = :anomaly_key"
+            ),
+            {"owner_id": owner_id, "anomaly_key": anomaly_key},
+        )
+    db.commit()
+    return {"anomaly_key": anomaly_key, "is_diselesaikan": resolved}
+
+
 def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
     anomalies: list[dict] = []
     now = datetime.now()
+    resolved_set = _resolved_keys(db, owner_id)
 
     critical_rows = db.execute(
         text(
@@ -37,9 +81,11 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
         potential_loss = float(row["kebutuhan_restok"] or 0) * float(
             row["harga_beli"] or 0
         )
+        key = f"stok:{row['unit_id']}:{row['product_id']}"
         anomalies.append(
             {
                 "id": len(anomalies) + 1,
+                "anomaly_key": key,
                 "unit_id": row["unit_id"],
                 "unit_kasus": row["nama_unit"],
                 "unit_pembanding": "Batas minimum stok",
@@ -52,6 +98,7 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
                 ),
                 "potensi_kerugian": _rupiah(potential_loss),
                 "waktu_deteksi": now,
+                "is_diselesaikan": key in resolved_set,
             }
         )
 
@@ -71,9 +118,11 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
 
     for row in deficit_rows:
         deficit = float(row["pengeluaran"]) - float(row["pendapatan"])
+        key = f"defisit:{row['id']}"
         anomalies.append(
             {
                 "id": len(anomalies) + 1,
+                "anomaly_key": key,
                 "unit_id": row["id"],
                 "unit_kasus": row["nama"],
                 "unit_pembanding": "Target pendapatan bulanan",
@@ -86,6 +135,7 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
                 ),
                 "potensi_kerugian": _rupiah(deficit),
                 "waktu_deteksi": now,
+                "is_diselesaikan": key in resolved_set,
             }
         )
 
@@ -93,13 +143,25 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
         text(
             """
             WITH recent AS (
-                SELECT t.unit_id, SUM(t.total)::float AS total
+                SELECT t.unit_id,
+                       SUM(
+                           GREATEST(
+                               t.total - COALESCE((SELECT SUM(r.jumlah) FROM transaction_refunds r WHERE r.transaction_id = t.id), 0),
+                               0
+                           )
+                       )::float AS total
                 FROM transactions t
                 WHERE t.status = 'selesai'
                   AND t.tanggal >= CURRENT_DATE - INTERVAL '7 days'
                 GROUP BY t.unit_id
             ), previous AS (
-                SELECT t.unit_id, SUM(t.total)::float AS total
+                SELECT t.unit_id,
+                       SUM(
+                           GREATEST(
+                               t.total - COALESCE((SELECT SUM(r.jumlah) FROM transaction_refunds r WHERE r.transaction_id = t.id), 0),
+                               0
+                           )
+                       )::float AS total
                 FROM transactions t
                 WHERE t.status = 'selesai'
                   AND t.tanggal >= CURRENT_DATE - INTERVAL '14 days'
@@ -129,9 +191,11 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
             continue
 
         loss = previous - recent
+        key = f"sales_drop:{row['id']}"
         anomalies.append(
             {
                 "id": len(anomalies) + 1,
+                "anomaly_key": key,
                 "unit_id": row["id"],
                 "unit_kasus": row["nama"],
                 "unit_pembanding": "7 hari sebelumnya",
@@ -144,6 +208,7 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
                 ),
                 "potensi_kerugian": _rupiah(loss),
                 "waktu_deteksi": now,
+                "is_diselesaikan": key in resolved_set,
             }
         )
 

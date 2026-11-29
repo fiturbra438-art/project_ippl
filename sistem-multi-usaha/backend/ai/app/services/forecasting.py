@@ -85,11 +85,17 @@ def generate_forecast(
     rows = db.execute(
         text(
             """
-            SELECT tanggal::date AS tanggal, SUM(total)::float AS total
-            FROM transactions
-            WHERE unit_id = :unit_id
-              AND status = 'selesai'
-              AND tanggal >= CURRENT_DATE - INTERVAL '90 days'
+            SELECT t.tanggal::date AS tanggal,
+                   SUM(
+                       GREATEST(
+                           t.total - COALESCE((SELECT SUM(r.jumlah) FROM transaction_refunds r WHERE r.transaction_id = t.id), 0),
+                           0
+                       )
+                   )::float AS total
+            FROM transactions t
+            WHERE t.unit_id = :unit_id
+              AND t.status = 'selesai'
+              AND t.tanggal >= CURRENT_DATE - INTERVAL '90 days'
             GROUP BY 1
             ORDER BY 1
             """
@@ -166,7 +172,12 @@ def generate_product_forecast(
             SELECT ti.product_id,
                    p.nama AS nama_produk,
                    t.tanggal::date AS tanggal,
-                   SUM(ti.qty)::float AS qty
+                   SUM(
+                       GREATEST(
+                           ti.qty - COALESCE((SELECT SUM(ri.qty) FROM transaction_refund_items ri WHERE ri.transaction_item_id = ti.id), 0),
+                           0
+                       )
+                   )::float AS qty
             FROM transaction_items ti
             JOIN transactions t ON t.id = ti.trx_id
             JOIN products p ON p.id = ti.product_id
@@ -268,7 +279,14 @@ def generate_reallocation(db: Session, owner_id: int) -> list[dict]:
             JOIN products p ON p.id = i.product_id
             JOIN business_units b ON b.id = i.unit_id
             LEFT JOIN (
-                SELECT ti.product_id, t.unit_id, SUM(ti.qty)::float AS qty_30d
+                SELECT ti.product_id,
+                       t.unit_id,
+                       SUM(
+                           GREATEST(
+                               ti.qty - COALESCE((SELECT SUM(ri.qty) FROM transaction_refund_items ri WHERE ri.transaction_item_id = ti.id), 0),
+                               0
+                           )
+                       )::float AS qty_30d
                 FROM transaction_items ti
                 JOIN transactions t ON t.id = ti.trx_id
                 WHERE t.status = 'selesai'

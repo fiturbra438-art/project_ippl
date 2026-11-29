@@ -306,18 +306,62 @@ pub struct ImportProdukResponse {
 
 // ==================== DASHBOARD & AI SCHEMAS ====================
 
+fn deserialize_optional_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    match raw {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .ok_or_else(|| serde::de::Error::custom("conversation_id harus berupa bilangan bulat"))
+            .map(Some),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<i64>()
+                    .map(Some)
+                    .map_err(|_| serde::de::Error::custom("conversation_id string tidak valid"))
+            }
+        }
+        _ => Err(serde::de::Error::custom(
+            "conversation_id harus berupa integer atau string angka",
+        )),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ChatAiRequest {
     pub message: Option<String>,
     pub pesan: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_i64")]
     pub conversation_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ChatAiResponse {
+    pub reply: String,
     pub balasan: String,
     pub sumber: String,
+    pub remaining_quota: i32,
     pub sisa_kuota_ai: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveAnomaliRequest {
+    pub anomaly_key: String,
+    #[serde(default = "default_true")]
+    pub resolved: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // ==================== GENERIC API RESPONSE ====================

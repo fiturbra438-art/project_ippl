@@ -80,6 +80,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET wajib diatur}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8000,http://localhost:8001}
       PORT: 8001
+      AI_CHAT_MODE: ${AI_CHAT_MODE:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-20}
+      AI_CONTEXT_CHARS: ${AI_CONTEXT_CHARS:-16000}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-800}
     expose:
       - "8001"
 
