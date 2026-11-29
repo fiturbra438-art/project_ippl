@@ -687,15 +687,18 @@ pub async fn checkout_pos(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<TransaksiModel> {
-                status: "error".to_string(),
-                message: format!("Gagal memanggil stored procedure database: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<TransaksiModel> {
+                    status: "error".to_string(),
+                    message: format!("Gagal memanggil stored procedure database: {}", e),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -845,6 +848,7 @@ pub async fn list_transaksi(
             })
             .collect(),
         Err(e) => {
+            state.metrics.inc_db_error();
             tracing::error!("Gagal mengambil riwayat transaksi dari PostgreSQL: {}", e);
             Vec::new()
         }
@@ -1491,15 +1495,20 @@ pub async fn refund_transaksi(
             }),
         )
             .into_response(),
-        Err((status, message)) => (
-            status,
-            Json(ApiResponse::<RefundModel> {
-                status: "error".to_string(),
-                message,
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err((status, message)) => {
+            if status == StatusCode::INTERNAL_SERVER_ERROR {
+                state.metrics.inc_db_error();
+            }
+            (
+                status,
+                Json(ApiResponse::<RefundModel> {
+                    status: "error".to_string(),
+                    message,
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 

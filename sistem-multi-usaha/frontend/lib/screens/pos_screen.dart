@@ -1210,10 +1210,11 @@ class _PosScreenState extends State<PosScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
               ElevatedButton(
                 onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
                   final ok = await pos.tutupShiftAPI(fisik);
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       SnackBar(
                         backgroundColor: ok ? AppTheme.accentGreen : const Color(0xFFDC2626),
                         content: Text(ok ? 'Shift kasir berhasil ditutup & dicatat ke PostgreSQL' : 'Gagal menutup shift di database'),
@@ -2242,6 +2243,7 @@ class _PosScreenState extends State<PosScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen),
             onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
               final denda = double.tryParse(dendaCtrl.text) ?? 0.0;
               final ok = await pos.returnRentalOrder(
                 orderId,
@@ -2251,7 +2253,7 @@ class _PosScreenState extends State<PosScreen> {
 
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   SnackBar(
                     backgroundColor: ok ? AppTheme.accentGreen : const Color(0xFFDC2626),
                     content: Text(ok ? 'Barang sewa berhasil dikembalikan ke status siap pakai!' : 'Gagal memproses pengembalian sewa'),

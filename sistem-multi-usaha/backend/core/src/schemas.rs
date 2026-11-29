@@ -26,6 +26,13 @@ pub struct Verify2FARequest {
     pub code_otp: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ResendOtpRequest {
+    pub email: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct OwnerAuthResponse {
     pub token: String,

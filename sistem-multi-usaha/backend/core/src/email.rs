@@ -116,12 +116,10 @@ Tim Keamanan Multi-Usaha
         return Ok(());
     }
 
-    // 3. Fallback Log Terminal jika tidak ada API Key atau SMTP
+    // 3. Fallback tanpa membocorkan kode OTP ke log server
     tracing::warn!(
-        "⚠️ Belum ada RESEND_API_KEY atau SMTP. Kode OTP untuk {} ({}) adalah: {}",
-        recipient_name,
-        recipient_email,
-        otp_code
+        "⚠️ Gateway email (RESEND_API_KEY / SMTP_HOST) belum dikonfigurasi; pengiriman email OTP ke {} dilewati.",
+        recipient_email
     );
     Ok(())
 }

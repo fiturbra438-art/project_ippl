@@ -10,17 +10,46 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_test_user
+          POSTGRES_PASSWORD: ci_test_password_isolated
+          POSTGRES_DB: usaha_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_test_user -d usaha_ci_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      TEST_DATABASE_URL: postgresql://ci_test_user:ci_test_password_isolated@127.0.0.1:5432/usaha_ci_test
+      JWT_SECRET: ci_test_jwt_secret_minimum_32_chars_safe
     defaults:
       run:
         working-directory: sistem-multi-usaha/backend/core
     steps:
       - uses: actions/checkout@v4
+      - name: Secret hygiene guard
+        working-directory: .
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1 || git ls-files --error-unmatch "**/.env" >/dev/null 2>&1; then
+            echo "ERROR: Berkas .env terdeteksi di git index!"
+            exit 1
+          fi
+          tracked_env="$(git ls-files | grep -E '(^|/)\.env(\..+)?$' | grep -v -E '\.env\.example$' || true)"
+          if [ -n "$tracked_env" ]; then
+            echo "ERROR: Berkas environment sensitif ter-track di git:"
+            echo "$tracked_env"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --manifest-path Cargo.toml -- --check
-        working-directory: .
-      - run: cargo check --locked
+      - run: cargo fmt -- --check
+      - run: cargo check --all-targets --locked
       - run: cargo test --locked
       - run: cargo clippy --all-targets --all-features -- -D warnings
 
@@ -65,6 +94,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Secret hygiene guard
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1 || git ls-files --error-unmatch "**/.env" >/dev/null 2>&1; then
+            echo "ERROR: Berkas .env terdeteksi di git index!"
+            exit 1
+          fi
+          tracked_env="$(git ls-files | grep -E '(^|/)\.env(\..+)?$' | grep -v -E '\.env\.example$' || true)"
+          if [ -n "$tracked_env" ]; then
+            echo "ERROR: Berkas environment sensitif ter-track di git:"
+            echo "$tracked_env"
+            exit 1
+          fi
       - uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: fs

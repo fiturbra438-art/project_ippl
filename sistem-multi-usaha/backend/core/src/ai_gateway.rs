@@ -61,6 +61,12 @@ pub async fn forward_ai_request(
     {
         builder = builder.header("x-client-platform", platform);
     }
+    if let Some(req_id) = headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+    {
+        builder = builder.header("x-request-id", req_id);
+    }
     if !body_bytes.is_empty() {
         builder = builder
             .header(header::CONTENT_TYPE, "application/json")

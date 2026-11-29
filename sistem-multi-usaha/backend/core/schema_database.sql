@@ -242,6 +242,41 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS ix_audit_logs_owner_waktu ON audit_logs(owner_id, waktu);
 
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id SERIAL PRIMARY KEY,
+    owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'Percakapan',
+    waktu_mulai TIMESTAMP NOT NULL DEFAULT now(),
+    created_at TIMESTAMP NOT NULL DEFAULT now(),
+    updated_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_chat_sessions_owner_id ON chat_sessions(owner_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id SERIAL PRIMARY KEY,
+    session_id INT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    peran VARCHAR(30) NOT NULL CHECK (peran IN ('user', 'assistant')),
+    isi TEXT NOT NULL,
+    sumber_data JSONB,
+    waktu TIMESTAMP NOT NULL DEFAULT now(),
+    created_at TIMESTAMP NOT NULL DEFAULT now(),
+    updated_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_chat_messages_session_id ON chat_messages(session_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS ai_anomaly_resolutions (
+    id SERIAL PRIMARY KEY,
+    owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    anomaly_key VARCHAR(160) NOT NULL,
+    resolved_by VARCHAR(150) NOT NULL,
+    resolved_at TIMESTAMP NOT NULL DEFAULT now(),
+    UNIQUE (owner_id, anomaly_key)
+);
+
+CREATE INDEX IF NOT EXISTS ix_ai_anomaly_resolutions_owner ON ai_anomaly_resolutions(owner_id);
+
 -- ----------------------------------------------------------------------------
 -- 1. VIEW (Ringkasan Konsolidasi & Monitoring Keuangan)
 -- ----------------------------------------------------------------------------

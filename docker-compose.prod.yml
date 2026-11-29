@@ -1,0 +1,61 @@
+services:
+  db:
+    ports: !reset []
+    networks:
+      - internal_net
+
+  backend-ai:
+    ports: !reset []
+    networks:
+      - internal_net
+
+  backend-core:
+    ports: !reset []
+    expose:
+      - "8000"
+    environment:
+      APP_ENV: production
+      TRUST_PROXY_HEADERS: "true"
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN wajib diatur eksplisit di production}
+      METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+    networks:
+      - internal_net
+      - edge_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: usaha_caddy_proxy
+    restart: unless-stopped
+    depends_on:
+      backend-core:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN wajib diatur untuk auto-TLS di production}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "caddy", "version"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edge_net
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true
+  edge_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local

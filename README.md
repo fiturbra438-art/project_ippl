@@ -218,6 +218,45 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
 
 ---
 
+## 📊 Operasional, Observability & Panduan Alerting
+
+### Endpoint Kesehatan & Metrik
+- `GET /health` — *Liveness probe* ringan proses Rust Core Backend.
+- `GET /ready` — *Readiness probe* yang memverifikasi koneksi PostgreSQL (`SELECT 1`) sekaligus keberadaan tabel inti hasil migrasi (`users`, `business_units`, `products`, `transactions`, `audit_logs`).
+- `GET /metrics` — Eksposisi metrik berformat Prometheus teks (`ippl_http_requests_total`, `ippl_http_responses_total`, `ippl_http_responses_by_class_total`, `ippl_http_request_duration_seconds`, `ippl_db_errors_total`, `ippl_checkout_failures_total`, `ippl_refund_failures_total`, `ippl_auth_login_failures_total`, `ippl_auth_otp_failures_total`). Akses dibatasi hanya untuk jaringan internal atau menggunakan header `Authorization: Bearer <METRICS_BEARER_TOKEN>`.
+- Setiap request dan response dilengkapi header korelasi `x-request-id` yang tercatat otomatis pada `tracing` span tanpa menyertakan password, OTP, JWT, API key, maupun connection string.
+
+### Aturan Alerting Minimum (Produksi)
+| Kondisi Insiden | Indikator / Ekspresi Pantau | Ambang Batas (Threshold) | Tindakan Awal |
+| :--- | :--- | :--- | :--- |
+| **Database Down / Skema Rusak** | `GET /ready != 200` atau kenaikan `increase(ippl_db_errors_total[5m])` | Gagal >= 3 kali beruntun (30 detik) atau `> 0` error koneksi | Periksa container `db` (`docker compose ps`), koneksi pool, dan ruang disk volume PostgreSQL. |
+| **Disk Hampir Penuh** | Penggunaan partisi host / volume `postgres_data` & direktori backup | `>= 80%` (Warning), `>= 90%` (Critical) | Bersihkan image/log usang, jalankan rotasi artefak backup, atau perluas kapasitas volume. |
+| **Lonjakan HTTP 5xx / Error Rate** | `rate(ippl_http_responses_by_class_total{status_class="5xx"}[5m]) / clamp_min(rate(ippl_http_requests_total[5m]), 1)` | `> 2%` selama 5 menit atau latency p95 `> 1s` | Lacak log menggunakan `x-request-id`, periksa kesehatan `backend-core`, `backend-ai`, dan lock PostgreSQL. |
+| **Kegagalan Checkout / Refund** | `increase(ippl_checkout_failures_total[5m])` atau `increase(ippl_refund_failures_total[5m])` | `> 10` kegagalan dalam 5 menit di luar kasus stok habis normal | Cek deadlock/row lock di `inventories` & `transactions`, validasi integritas stored procedure POS. |
+| **Container Unhealthy / Restart Loop** | Status `docker inspect --format '{{.State.Health.Status}}'` pada `db`, `backend-core`, `backend-ai`, `caddy` | Status `unhealthy` atau `restart_count > 2` dalam 10 menit | Inspeksi `docker compose logs --tail=100 <service>` dan siapkan rollback ke tag rilis stabil sebelumnya bila terjadi pasca-deploy. |
+
+### Backup Terenkripsi, Target RPO/RTO & Drill Restore Staging
+- **Target Pemulihan:**
+  - **RPO (*Recovery Point Objective*):** Maksimal **24 jam** untuk jadwal backup harian standar (atau **<= 1 jam** bila cron backup dijalankan per jam + WAL archiving aktif).
+  - **RTO (*Recovery Time Objective*):** Maksimal **30 menit** untuk penyediaan ulang kontainer, verifikasi checksum, dekripsi stream, `pg_restore`, dan verifikasi `/ready`.
+- **Menjalankan Backup Terenkripsi:**
+  ```bash
+  POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5432 \
+  POSTGRES_USER=usaha_user POSTGRES_PASSWORD='<password_db>' POSTGRES_DB=usaha_db \
+  BACKUP_ENCRYPTION_KEY='<kunci_enkripsi_backup>' BACKUP_DIR=./backups/postgres BACKUP_RETENTION_DAYS=14 \
+  ./scripts/backup_postgres.sh
+  ```
+- **Menjalankan Drill Restore ke Database Staging Terpisah:**
+  Skrip `restore_postgres_staging.sh` memiliki *guard* keras yang menolak menulis ke `POSTGRES_DB` utama/produksi tanpa konfirmasi eksplisit, memverifikasi `.sha256`, mendekripsi via *pipe* langsung ke `pg_restore` (tanpa berkas plaintext di disk), dan memvalidasi tabel inti beserta jumlah baris:
+  ```bash
+  POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5432 \
+  POSTGRES_USER=usaha_user POSTGRES_PASSWORD='<password_db>' POSTGRES_DB=usaha_db \
+  STAGING_POSTGRES_DB=usaha_staging_db BACKUP_ENCRYPTION_KEY='<kunci_enkripsi_backup>' \
+  ./scripts/restore_postgres_staging.sh --latest
+  ```
+
+---
+
 ## 📄 Lisensi
 
 Hak Cipta © 2026 Proyek Rekayasa Perangkat Lunak Terpadu (IPPL). Semua hak dilindungi undang-undang.

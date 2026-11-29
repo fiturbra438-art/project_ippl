@@ -34,3 +34,10 @@ build/
 
 # Rust
 target/
+
+# Database Backups
+backups/
+*.dump
+*.dump.enc
+*.dump.enc.sha256
+

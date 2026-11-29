@@ -16,9 +16,32 @@ use std::sync::Arc;
 use crate::models::{Claims, PaketLangganan};
 use crate::schemas::{
     ApiResponse, KaryawanAuthResponse, LoginKaryawanRequest, LoginOwnerRequest, OwnerAuthResponse,
-    RegisterOwnerRequest, UpgradeTierRequest, Verify2FARequest,
+    RegisterOwnerRequest, ResendOtpRequest, UpgradeTierRequest, Verify2FARequest,
 };
 use crate::state::AppState;
+
+pub struct ClientIp(pub String);
+
+#[async_trait]
+impl FromRequestParts<Arc<AppState>> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer_addr = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0);
+        let ip = crate::ratelimit::extract_client_ip(
+            &parts.headers,
+            peer_addr,
+            state.auth_config.trust_proxy_headers,
+        );
+        Ok(ClientIp(ip))
+    }
+}
 
 // Helper membuat JWT Token
 pub fn generate_token(
@@ -130,17 +153,9 @@ fn too_many_requests<T>() -> (StatusCode, Json<ApiResponse<T>>) {
 }
 
 fn limit_auth(state: &AppState, action: &str, ip: &str, account: &str) -> bool {
-    let ip_ok = state.rate_limiter.allow(
-        &format!("{action}:ip:{ip}"),
-        50,
-        std::time::Duration::from_secs(900),
-    );
-    let account_ok = state.rate_limiter.allow(
-        &format!("{action}:akun:{account}"),
-        10,
-        std::time::Duration::from_secs(900),
-    );
-    ip_ok && account_ok
+    state
+        .rate_limiter
+        .allow_ip_and_account(action, ip, account, &state.auth_config)
 }
 
 async fn audit_auth_failure(
@@ -175,7 +190,10 @@ pub async fn validate_claims(state: &AppState, mut claims: Claims) -> Result<Cla
     .bind(claims.user_id)
     .fetch_optional(&state.db)
     .await
-    .map_err(|_| access_error(StatusCode::SERVICE_UNAVAILABLE))?;
+    .map_err(|_| {
+        state.metrics.inc_db_error();
+        access_error(StatusCode::SERVICE_UNAVAILABLE)
+    })?;
     let Some((email, role, owner_id, tier)) = account else {
         return Err(access_error(StatusCode::UNAUTHORIZED));
     };
@@ -198,7 +216,10 @@ pub async fn ensure_unit_access(
         "SELECT EXISTS(SELECT 1 FROM business_units u WHERE u.id::bigint = $1 AND u.owner_id::bigint = $2
          AND ($3 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.unit_id = u.id AND uu.user_id::bigint = $4)))"
     ).bind(unit_id).bind(claims.owner_id).bind(claims.role == "owner").bind(claims.user_id)
-        .fetch_one(&state.db).await.map_err(|_| access_error(StatusCode::SERVICE_UNAVAILABLE))?;
+        .fetch_one(&state.db).await.map_err(|_| {
+            state.metrics.inc_db_error();
+            access_error(StatusCode::SERVICE_UNAVAILABLE)
+        })?;
     if allowed {
         Ok(())
     } else {
@@ -212,7 +233,10 @@ pub async fn accessible_unit_ids(state: &AppState, claims: &Claims) -> Result<Ve
         "SELECT u.id FROM business_units u WHERE u.owner_id::bigint = $1
          AND ($2 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.unit_id = u.id AND uu.user_id::bigint = $3))"
     ).bind(claims.owner_id).bind(claims.role == "owner").bind(claims.user_id)
-        .fetch_all(&state.db).await.map_err(|_| access_error(StatusCode::SERVICE_UNAVAILABLE))
+        .fetch_all(&state.db).await.map_err(|_| {
+            state.metrics.inc_db_error();
+            access_error(StatusCode::SERVICE_UNAVAILABLE)
+        })
 }
 
 #[async_trait]
@@ -260,11 +284,28 @@ pub fn require_roles(
     Ok(claims)
 }
 
-// 1. REGISTER OWNER (Hanya Owner yang bisa register mandiri)
+// 1. REGISTER OWNER (Hanya Owner yang bisa register mandiri; terlindungi rate-limit, cooldown OTP, & anti-enumerasi)
 pub async fn register_owner(
     State(state): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<RegisterOwnerRequest>,
 ) -> impl IntoResponse {
+    let account_key = payload.email.trim().to_lowercase();
+    if payload.nama.trim().is_empty()
+        || payload.nama_bisnis_induk.trim().is_empty()
+        || !account_key.contains('@')
+        || account_key.len() < 5
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<serde_json::Value> {
+                status: "error".to_string(),
+                message: "Data registrasi belum lengkap atau format email tidak valid.".to_string(),
+                data: None,
+            }),
+        );
+    }
+
     if payload.password.len() < 10 {
         return (
             StatusCode::BAD_REQUEST,
@@ -274,6 +315,17 @@ pub async fn register_owner(
                 data: None,
             }),
         );
+    }
+
+    if !limit_auth(&state, "owner-register", &client_ip, &account_key) {
+        return too_many_requests::<serde_json::Value>();
+    }
+
+    if !state.rate_limiter.cooldown(
+        &format!("owner-otp:akun:{account_key}"),
+        state.auth_config.otp_cooldown,
+    ) {
+        return too_many_requests::<serde_json::Value>();
     }
 
     let password_hash = match hash(&payload.password, 12) {
@@ -290,61 +342,96 @@ pub async fn register_owner(
         }
     };
 
-    // Buat 6 digit kode OTP dinamis untuk verifikasi email saat pendaftaran
     let otp_code = crate::email::generate_dynamic_otp();
     let expires_at = Utc::now() + Duration::minutes(5);
 
-    let new_owner_row: Result<(i32,), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO users (nama, email, password_hash, role, aktif, nama_perusahaan, tier, kuota_unit_usaha, sisa_kuota_ai, is_2fa_active, otp_code, otp_expires_at)
-         VALUES ($1, LOWER($2), $3, 'owner', false, $4, 'free', 2, 20, true, $5, $6)
-         RETURNING id"
-    )
-    .bind(&payload.nama)
-    .bind(&payload.email)
-    .bind(&password_hash)
-    .bind(&payload.nama_bisnis_induk)
-    .bind(&otp_code)
-    .bind(expires_at.naive_utc())
-    .fetch_one(&state.db)
-    .await;
+    let existing_row: Result<Option<(i32, String, bool)>, sqlx::Error> =
+        sqlx::query_as("SELECT id, role, aktif FROM users WHERE LOWER(email) = LOWER($1)")
+            .bind(&account_key)
+            .fetch_optional(&state.db)
+            .await;
 
-    let new_id = match new_owner_row {
-        Ok((id,)) => id as i64,
-        Err(_) => {
+    let mut should_send_otp = false;
+    match existing_row {
+        Ok(None) => {
+            let inserted: Result<(i32,), sqlx::Error> = sqlx::query_as(
+                "INSERT INTO users (nama, email, password_hash, role, aktif, nama_perusahaan, tier, kuota_unit_usaha, sisa_kuota_ai, is_2fa_active, otp_code, otp_expires_at)
+                 VALUES ($1, LOWER($2), $3, 'owner', false, $4, 'free', 2, 20, true, $5, $6)
+                 RETURNING id",
+            )
+            .bind(payload.nama.trim())
+            .bind(&account_key)
+            .bind(&password_hash)
+            .bind(payload.nama_bisnis_induk.trim())
+            .bind(&otp_code)
+            .bind(expires_at.naive_utc())
+            .fetch_one(&state.db)
+            .await;
+            if inserted.is_ok() {
+                should_send_otp = true;
+            }
+        }
+        Ok(Some((existing_id, role, aktif))) if role == "owner" && !aktif => {
+            // Akun owner belum terverifikasi: perbarui OTP pendaftaran agar user dapat melanjutkan verifikasi
+            if sqlx::query(
+                "UPDATE users
+                 SET nama = $1, password_hash = $2, nama_perusahaan = $3,
+                     otp_code = $4, otp_expires_at = $5, otp_attempts = 0
+                 WHERE id = $6 AND role = 'owner' AND aktif = false",
+            )
+            .bind(payload.nama.trim())
+            .bind(&password_hash)
+            .bind(payload.nama_bisnis_induk.trim())
+            .bind(&otp_code)
+            .bind(expires_at.naive_utc())
+            .bind(existing_id)
+            .execute(&state.db)
+            .await
+            .is_ok()
+            {
+                should_send_otp = true;
+            }
+        }
+        Ok(Some(_)) => {
+            // Anti-enumerasi: jangan ubah akun aktif dan jangan bocorkan bahwa email sudah terdaftar
+        }
+        Err(e) => {
+            tracing::error!("Gagal memeriksa status registrasi akun: {}", e);
             return (
-                StatusCode::BAD_REQUEST,
+                StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<serde_json::Value> {
                     status: "error".to_string(),
-                    message: "Email sudah terdaftar atau registrasi gagal.".to_string(),
+                    message: "Gagal memproses registrasi. Silakan coba lagi.".to_string(),
                     data: None,
                 }),
-            )
-        }
-    };
-
-    // Kirim kode OTP pendaftaran langsung ke email
-    let email_owner = payload.email.clone();
-    let nama_owner = payload.nama.clone();
-    tokio::spawn(async move {
-        if let Err(e) = crate::email::send_otp_email(&email_owner, &nama_owner, &otp_code).await {
-            tracing::error!(
-                "❌ Gagal mengirimkan email OTP registrasi ke {}: {}",
-                email_owner,
-                e
             );
         }
-    });
+    }
+
+    if should_send_otp {
+        let email_owner = account_key.clone();
+        let nama_owner = payload.nama.trim().to_string();
+        tokio::spawn(async move {
+            if let Err(e) = crate::email::send_otp_email(&email_owner, &nama_owner, &otp_code).await
+            {
+                tracing::error!(
+                    "❌ Gagal mengirimkan email OTP registrasi ke {}: {}",
+                    email_owner,
+                    e
+                );
+            }
+        });
+    }
 
     (
         StatusCode::CREATED,
         Json(ApiResponse {
             status: "require_2fa".to_string(),
             message:
-                "Registrasi akun berhasil! Kode OTP verifikasi telah dikirimkan ke email Anda."
+                "Permintaan registrasi diterima. Jika email dapat didaftarkan, kode OTP verifikasi telah dikirimkan ke email Anda."
                     .to_string(),
             data: Some(serde_json::json!({
-                "owner_id": new_id,
-                "email": payload.email,
+                "email": account_key,
                 "is_2fa": true,
             })),
         }),
@@ -354,18 +441,32 @@ pub async fn register_owner(
 // 2. LOGIN OWNER (Membaca kredensial nyata dari PostgreSQL `users`)
 pub async fn login_owner(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<LoginOwnerRequest>,
 ) -> impl IntoResponse {
     let account_key = payload.email.trim().to_lowercase();
-    if !limit_auth(&state, "owner-login", &addr.ip().to_string(), &account_key) {
+    if !limit_auth(&state, "owner-login", &client_ip, &account_key) {
         return too_many_requests::<serde_json::Value>();
     }
 
-    let owner_row = sqlx::query_as::<_, (i32, String, String, String, Option<String>, Option<bool>, Option<i32>, Option<i32>, Option<String>)>(
-        "SELECT id, nama, email, password_hash, tier, is_2fa_active, kuota_unit_usaha, sisa_kuota_ai, nama_perusahaan
+    let owner_row = sqlx::query_as::<
+        _,
+        (
+            i32,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<bool>,
+            Option<i32>,
+            Option<i32>,
+            Option<String>,
+            bool,
+        ),
+    >(
+        "SELECT id, nama, email, password_hash, tier, is_2fa_active, kuota_unit_usaha, sisa_kuota_ai, nama_perusahaan, aktif
          FROM users
-         WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND aktif = true"
+         WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND (aktif = true OR otp_code IS NOT NULL)",
     )
     .bind(&payload.email)
     .fetch_optional(&state.db)
@@ -405,11 +506,11 @@ pub async fn login_owner(
         );
     }
 
-    let is_2fa = owner.5.unwrap_or(true);
+    let is_2fa = owner.5.unwrap_or(true) || !owner.9;
     if is_2fa {
         if !state.rate_limiter.cooldown(
             &format!("owner-otp:akun:{account_key}"),
-            std::time::Duration::from_secs(60),
+            state.auth_config.otp_cooldown,
         ) {
             return too_many_requests::<serde_json::Value>();
         }
@@ -457,7 +558,6 @@ pub async fn login_owner(
                 status: "require_2fa".to_string(),
                 message: "Verifikasi 2FA diperlukan. Kode OTP telah dikirimkan ke email Anda dan berlaku 5 menit.".to_string(),
                 data: Some(serde_json::json!({
-                    "owner_id": owner.0,
                     "email": owner.2,
                     "is_2fa": true,
                 })),
@@ -519,23 +619,100 @@ pub async fn login_owner(
     )
 }
 
+// 2b. RESEND / REQUEST OTP OWNER (Terlindungi rate-limit, cooldown OTP, & respons anti-enumerasi seragam)
+pub async fn resend_owner_otp(
+    State(state): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
+    Json(payload): Json<ResendOtpRequest>,
+) -> impl IntoResponse {
+    let account_key = payload.email.trim().to_lowercase();
+    if !account_key.contains('@') || account_key.len() < 5 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<serde_json::Value> {
+                status: "error".to_string(),
+                message: "Format alamat email tidak valid.".to_string(),
+                data: None,
+            }),
+        );
+    }
+
+    if !limit_auth(&state, "owner-otp-resend", &client_ip, &account_key) {
+        return too_many_requests::<serde_json::Value>();
+    }
+
+    // Terapkan cooldown OTP sebelum query DB agar respons 429 tetap identik baik email terdaftar maupun tidak
+    if !state.rate_limiter.cooldown(
+        &format!("owner-otp:akun:{account_key}"),
+        state.auth_config.otp_cooldown,
+    ) {
+        return too_many_requests::<serde_json::Value>();
+    }
+
+    let owner_row = sqlx::query_as::<_, (i32, String, String, String, Option<bool>, bool)>(
+        "SELECT id, nama, email, password_hash, is_2fa_active, aktif
+         FROM users
+         WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND (aktif = true OR otp_code IS NOT NULL)",
+    )
+    .bind(&account_key)
+    .fetch_optional(&state.db)
+    .await;
+
+    if let Ok(Some((owner_id, nama, email, password_hash, is_2fa_opt, aktif))) = owner_row {
+        let password_ok = match payload.password.as_deref() {
+            Some(pw) if !pw.is_empty() => verify(pw, &password_hash).unwrap_or(false),
+            _ => true,
+        };
+        let needs_otp = is_2fa_opt.unwrap_or(true) || !aktif;
+        if password_ok && needs_otp {
+            let otp_code = crate::email::generate_dynamic_otp();
+            let expires_at = Utc::now() + Duration::minutes(5);
+            if sqlx::query(
+                "UPDATE users SET otp_code = $1, otp_expires_at = $2, otp_attempts = 0 WHERE id = $3",
+            )
+            .bind(&otp_code)
+            .bind(expires_at.naive_utc())
+            .bind(owner_id)
+            .execute(&state.db)
+            .await
+            .is_ok()
+            {
+                tokio::spawn(async move {
+                    if let Err(e) = crate::email::send_otp_email(&email, &nama, &otp_code).await {
+                        tracing::error!("❌ Gagal mengirimkan ulang email OTP ke {}: {}", email, e);
+                    }
+                });
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(ApiResponse {
+            status: "require_2fa".to_string(),
+            message:
+                "Jika akun terdaftar dan memerlukan verifikasi, kode OTP baru telah dikirimkan ke email Anda."
+                    .to_string(),
+            data: Some(serde_json::json!({
+                "email": account_key,
+                "is_2fa": true,
+            })),
+        }),
+    )
+}
+
 // 3. VERIFIKASI 2FA OWNER (Memverifikasi kecocokan OTP dengan secret di database)
 pub async fn verify_owner_2fa(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<Verify2FARequest>,
 ) -> impl IntoResponse {
     let account_key = payload.email.trim().to_lowercase();
-    if !limit_auth(
-        &state,
-        "owner-otp-verifikasi",
-        &addr.ip().to_string(),
-        &account_key,
-    ) {
+    if !limit_auth(&state, "owner-otp-verifikasi", &client_ip, &account_key) {
         return too_many_requests::<OwnerAuthResponse>();
     }
 
-    // Ambil data secret 2FA dari tabel PostgreSQL `users`
+    // Ambil data secret 2FA dari tabel PostgreSQL `users` (termasuk akun owner baru yang menunggu aktivasi OTP)
     let owner_row = sqlx::query_as::<
         _,
         (
@@ -552,7 +729,7 @@ pub async fn verify_owner_2fa(
     >(
         "SELECT id, nama, email, password_hash, tier, secret_2fa, kuota_unit_usaha, sisa_kuota_ai, nama_perusahaan
          FROM users
-         WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND aktif = true",
+         WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND (aktif = true OR otp_code IS NOT NULL)",
     )
     .bind(&payload.email)
     .fetch_optional(&state.db)
@@ -819,17 +996,12 @@ pub async fn upgrade_owner_tier(
 // 5. LOGIN KARYAWAN (Validasi dari tabel PostgreSQL `users` & `user_units`)
 pub async fn login_karyawan(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
     Json(payload): Json<LoginKaryawanRequest>,
 ) -> impl IntoResponse {
     let account_key = payload.email.trim().to_lowercase();
-    if !limit_auth(
-        &state,
-        "karyawan-login",
-        &addr.ip().to_string(),
-        &account_key,
-    ) {
+    if !limit_auth(&state, "karyawan-login", &client_ip, &account_key) {
         return too_many_requests::<KaryawanAuthResponse>();
     }
 
@@ -854,36 +1026,14 @@ pub async fn login_karyawan(
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<KaryawanAuthResponse> {
                     status: "error".to_string(),
-                    message: "Email atau kata sandi Karyawan tidak terdaftar.".to_string(),
+                    message: "Email atau kata sandi tidak cocok.".to_string(),
                     data: None,
                 }),
             );
         }
     };
 
-    // Platform guard: Web hanya untuk Owner, Manager, dan Admin Gudang
-    if client_platform == "web" && karyawan.5 != "manager" && karyawan.5 != "admin_gudang" {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse::<KaryawanAuthResponse> {
-                status: "error".to_string(),
-                message: "Portal Web dikhususkan untuk Manajemen (Owner, Manajer, Admin Gudang). Staf Kasir silakan login melalui Aplikasi Desktop atau POS.".to_string(),
-                data: None,
-            }),
-        );
-    }
-
-    if !karyawan.6 {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse::<KaryawanAuthResponse> {
-                status: "error".to_string(),
-                message: "Akun karyawan telah dinonaktifkan oleh Owner.".to_string(),
-                data: None,
-            }),
-        );
-    }
-
+    // Verifikasi password terlebih dahulu agar percobaan tanpa kredensial sah tidak membocorkan peran atau status akun
     if !verify(&payload.password, &karyawan.4).unwrap_or(false) {
         if let Some(owner_id) = karyawan.1 {
             audit_auth_failure(
@@ -900,7 +1050,30 @@ pub async fn login_karyawan(
             StatusCode::UNAUTHORIZED,
             Json(ApiResponse::<KaryawanAuthResponse> {
                 status: "error".to_string(),
-                message: "Email atau kata sandi Karyawan tidak terdaftar.".to_string(),
+                message: "Email atau kata sandi tidak cocok.".to_string(),
+                data: None,
+            }),
+        );
+    }
+
+    if !karyawan.6 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<KaryawanAuthResponse> {
+                status: "error".to_string(),
+                message: "Akun karyawan telah dinonaktifkan oleh Owner.".to_string(),
+                data: None,
+            }),
+        );
+    }
+
+    // Platform guard: Web hanya untuk Owner, Manager, dan Admin Gudang
+    if client_platform == "web" && karyawan.5 != "manager" && karyawan.5 != "admin_gudang" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<KaryawanAuthResponse> {
+                status: "error".to_string(),
+                message: "Portal Web dikhususkan untuk Manajemen (Owner, Manajer, Admin Gudang). Staf Kasir silakan login melalui Aplikasi Desktop atau POS.".to_string(),
                 data: None,
             }),
         );
@@ -908,7 +1081,7 @@ pub async fn login_karyawan(
 
     // Ambil unit yang diizinkan untuk karyawan ini
     let unit_akses_ids: Vec<i64> =
-        sqlx::query_scalar("SELECT unit_id FROM user_units WHERE user_id = $1")
+        sqlx::query_scalar("SELECT unit_id::bigint FROM user_units WHERE user_id = $1")
             .bind(karyawan.0)
             .fetch_all(&state.db)
             .await
@@ -916,7 +1089,7 @@ pub async fn login_karyawan(
 
     // Jika karyawan memilih unit, validasi apakah ia memiliki hak akses ke unit tersebut
     if let Some(unit_id) = payload.unit_id_pilihan {
-        if !unit_akses_ids.is_empty() && !unit_akses_ids.contains(&unit_id) {
+        if !unit_akses_ids.contains(&unit_id) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(ApiResponse::<KaryawanAuthResponse> {

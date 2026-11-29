@@ -6,6 +6,10 @@ pub struct AppState {
     pub ai_service_url: Option<String>,
     pub http: reqwest::Client,
     pub rate_limiter: crate::ratelimit::RateLimiter,
+    pub auth_config: crate::ratelimit::AuthSecurityConfig,
+    pub metrics: crate::observability::AppMetrics,
+    pub metrics_bearer_token: Option<String>,
+    pub is_production: bool,
 }
 
 impl AppState {
@@ -233,12 +237,6 @@ impl AppState {
         .await
         .expect("Gagal memigrasikan tabel transaction_refunds");
         sqlx::query(
-            "ALTER TABLE transaction_refund_items ADD COLUMN IF NOT EXISTS harga_beli_saat_refund NUMERIC(14,2) NOT NULL DEFAULT 0",
-        )
-        .execute(&pool)
-        .await
-        .expect("Gagal menambahkan HPP refund");
-        sqlx::query(
             "ALTER TABLE transaction_refunds ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(80)",
         )
         .execute(&pool)
@@ -266,6 +264,7 @@ impl AppState {
                 product_id INT REFERENCES products(id) ON DELETE SET NULL,
                 item_name VARCHAR(150) NOT NULL,
                 item_type VARCHAR(30) NOT NULL,
+                harga_beli_saat_refund NUMERIC(14,2) NOT NULL DEFAULT 0,
                 qty INT NOT NULL CHECK (qty > 0),
                 jumlah NUMERIC(14,2) NOT NULL CHECK (jumlah > 0),
                 UNIQUE (refund_id, transaction_item_id)
@@ -275,12 +274,81 @@ impl AppState {
         .await
         .expect("Gagal memigrasikan tabel transaction_refund_items");
         sqlx::query(
+            "ALTER TABLE transaction_refund_items ADD COLUMN IF NOT EXISTS harga_beli_saat_refund NUMERIC(14,2) NOT NULL DEFAULT 0",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal menambahkan HPP refund");
+        sqlx::query(
             "CREATE INDEX IF NOT EXISTS ix_transaction_refund_items_source
              ON transaction_refund_items(transaction_item_id)",
         )
         .execute(&pool)
         .await
         .expect("Gagal membuat index transaction_refund_items");
+
+        // 1g. Tabel Riwayat Percakapan AI & Tindak Lanjut Anomali AI
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS chat_sessions (
+                id SERIAL PRIMARY KEY,
+                owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL DEFAULT 'Percakapan',
+                waktu_mulai TIMESTAMP NOT NULL DEFAULT now(),
+                created_at TIMESTAMP NOT NULL DEFAULT now(),
+                updated_at TIMESTAMP NOT NULL DEFAULT now()
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memigrasikan tabel chat_sessions");
+        sqlx::query(
+            "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT 'Percakapan'",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memastikan kolom title di chat_sessions");
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS ix_chat_sessions_owner_id ON chat_sessions(owner_id, id DESC)",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat index chat_sessions");
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS chat_messages (
+                id SERIAL PRIMARY KEY,
+                session_id INT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                peran VARCHAR(30) NOT NULL CHECK (peran IN ('user', 'assistant')),
+                isi TEXT NOT NULL,
+                sumber_data JSONB,
+                waktu TIMESTAMP NOT NULL DEFAULT now(),
+                created_at TIMESTAMP NOT NULL DEFAULT now(),
+                updated_at TIMESTAMP NOT NULL DEFAULT now()
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memigrasikan tabel chat_messages");
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS ix_chat_messages_session_id ON chat_messages(session_id, id ASC)",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat index chat_messages");
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS ai_anomaly_resolutions (
+                id SERIAL PRIMARY KEY,
+                owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                anomaly_key VARCHAR(160) NOT NULL,
+                resolved_by VARCHAR(150) NOT NULL,
+                resolved_at TIMESTAMP NOT NULL DEFAULT now(),
+                UNIQUE (owner_id, anomaly_key)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memigrasikan tabel ai_anomaly_resolutions");
 
         // Perbarui trigger fungsi omzet agar otomatis me-reset di pergantian bulan
         sqlx::query(
@@ -324,12 +392,25 @@ impl AppState {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
+        let metrics_bearer_token = std::env::var("METRICS_BEARER_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        let is_production = std::env::var("APP_ENV")
+            .map(|v| v.trim().eq_ignore_ascii_case("production"))
+            .unwrap_or(false);
+
         Self {
             db: pool,
             jwt_secret,
             ai_service_url,
             http,
             rate_limiter: crate::ratelimit::RateLimiter::new(),
+            auth_config: crate::ratelimit::AuthSecurityConfig::from_env(),
+            metrics: crate::observability::AppMetrics::new(),
+            metrics_bearer_token,
+            is_production,
         }
     }
 }
