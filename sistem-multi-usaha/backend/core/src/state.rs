@@ -350,6 +350,29 @@ impl AppState {
         .await
         .expect("Gagal memigrasikan tabel ai_anomaly_resolutions");
 
+        sqlx::query(
+            "ALTER TABLE stock_opnames ADD COLUMN IF NOT EXISTS product_id INT REFERENCES products(id) ON DELETE SET NULL",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi database gagal");
+
+        sqlx::query(
+            "DO $$ BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'transaction_refund_items_jumlah_check'
+                      AND pg_get_constraintdef(oid) LIKE '%jumlah > 0%'
+                ) THEN
+                    ALTER TABLE transaction_refund_items DROP CONSTRAINT transaction_refund_items_jumlah_check;
+                    ALTER TABLE transaction_refund_items ADD CONSTRAINT transaction_refund_items_jumlah_check CHECK (jumlah >= 0);
+                END IF;
+            END $$;",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi database gagal");
+
         // Perbarui trigger fungsi omzet agar otomatis me-reset di pergantian bulan
         sqlx::query(
             "CREATE OR REPLACE FUNCTION trg_fn_update_omzet_unit() 

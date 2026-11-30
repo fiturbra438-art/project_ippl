@@ -8,6 +8,9 @@ class RealokasiStokAiModel {
   final int jumlahPindah;
   final String alasanAi;
   final double estimasiHematBiaya;
+  final int productId;
+  final int unitSumberId;
+  final int unitTujuanId;
   StatusRekomendasi status;
 
   RealokasiStokAiModel({
@@ -18,6 +21,9 @@ class RealokasiStokAiModel {
     required this.jumlahPindah,
     required this.alasanAi,
     required this.estimasiHematBiaya,
+    this.productId = 0,
+    this.unitSumberId = 0,
+    this.unitTujuanId = 0,
     this.status = StatusRekomendasi.pending,
   });
 }
@@ -31,6 +37,7 @@ class AnomaliModel {
   final String deskripsi;
   final String potensiKerugian;
   final DateTime waktuDeteksi;
+  final String anomalyKey;
   bool isDiselesaikan;
 
   AnomaliModel({
@@ -42,6 +49,7 @@ class AnomaliModel {
     required this.deskripsi,
     required this.potensiKerugian,
     required this.waktuDeteksi,
+    this.anomalyKey = '',
     this.isDiselesaikan = false,
   });
 }

@@ -151,7 +151,11 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
    JWT_SECRET=secret_yang_sama_dengan_core
    CORS_ORIGIN=http://localhost:8000,http://localhost:8001
    PORT=8001
+   AI_CHAT_MODE=auto
+   GEMINI_API_KEY=
+   GEMINI_MODEL=gemini-3.1-flash-lite
    ```
+   Isi `GEMINI_API_KEY` sendiri di `.env` lokal (buat di https://aistudio.google.com/apikey); jangan dikirim ke chat atau di-commit. Mode `auto` memakai Gemini bila key terisi; jika kosong, chat tetap menjawab dari analitik PostgreSQL. Mode lain: `gemini` (wajib key) dan `disabled`.
    Skema database dikelola oleh Core Rust (`schema_database.sql`), jadi service AI tidak menjalankan Alembic/init DB saat start.
 
 4. Jalankan server:

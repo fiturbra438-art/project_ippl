@@ -666,6 +666,67 @@ pub async fn update_produk(
         )
             .into_response();
     }
+    // Stok/min_stok bersifat per-unit: tentukan unit target secara eksplisit.
+    let mut target_unit_id: Option<i32> = None;
+    if payload.stok.is_some() || payload.min_stok.is_some() {
+        if let Some(uid) = payload.unit_id {
+            if let Err(response) = ensure_unit_access(&state, &claims, uid).await {
+                return response;
+            }
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM inventories WHERE product_id = $1 AND unit_id = $2)",
+            )
+            .bind(id as i32)
+            .bind(uid as i32)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(false);
+            if !exists {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: "Stok produk tidak ditemukan pada unit tersebut.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            target_unit_id = Some(uid as i32);
+        } else {
+            let units: Vec<i32> = sqlx::query_scalar(
+                "SELECT i.unit_id FROM inventories i JOIN business_units b ON b.id = i.unit_id WHERE i.product_id = $1 AND b.owner_id = $2 ORDER BY i.unit_id",
+            )
+            .bind(id as i32)
+            .bind(claims.owner_id as i32)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+            if units.len() > 1 {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: "Produk ini tercatat di lebih dari satu unit. Sertakan unit_id untuk menentukan unit yang diubah.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            let Some(unit_id) = units.first().copied() else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: "Stok produk belum tercatat di unit manapun.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            };
+            target_unit_id = Some(unit_id);
+        }
+    }
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
@@ -759,21 +820,37 @@ pub async fn update_produk(
         }
     }
     if let Some(value) = payload.stok {
-        let result = sqlx::query("UPDATE inventories SET qty = $1 WHERE product_id = $2 AND unit_id IN (SELECT id FROM business_units WHERE owner_id = $3) AND $1 >= reserved_qty").bind(value).bind(id as i32).bind(claims.owner_id as i32).execute(&mut *tx).await;
-        if let Err(error) = result {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ApiResponse::<ProdukModel> {
-                    status: "error".to_string(),
-                    message: format!("Gagal memperbarui stok: {error}"),
-                    data: None,
-                }),
-            )
-                .into_response();
+        let unit_id = target_unit_id.expect("unit target sudah divalidasi");
+        let result = sqlx::query("UPDATE inventories SET qty = $1 WHERE product_id = $2 AND unit_id = $3 AND $1 >= reserved_qty").bind(value).bind(id as i32).bind(unit_id).execute(&mut *tx).await;
+        match result {
+            Ok(done) if done.rows_affected() == 1 => {}
+            Ok(_) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: "Stok baru lebih kecil dari jumlah yang sedang direservasi.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: format!("Gagal memperbarui stok: {error}"),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
         }
     }
     if let Some(value) = payload.min_stok {
-        let result = sqlx::query("UPDATE inventories SET min_stock = $1 WHERE product_id = $2 AND unit_id IN (SELECT id FROM business_units WHERE owner_id = $3)").bind(value).bind(id as i32).bind(claims.owner_id as i32).execute(&mut *tx).await;
+        let unit_id = target_unit_id.expect("unit target sudah divalidasi");
+        let result = sqlx::query("UPDATE inventories SET min_stock = $1 WHERE product_id = $2 AND unit_id = $3").bind(value).bind(id as i32).bind(unit_id).execute(&mut *tx).await;
         if let Err(error) = result {
             return (
                 StatusCode::BAD_REQUEST,

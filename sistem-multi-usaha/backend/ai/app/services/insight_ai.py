@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.security import Claims
 
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
 DEPRECATED_GEMINI_PREFIXES = ("gemini-2.5-", "gemini-2.0-", "gemini-1.5-")
 
 
@@ -209,6 +210,10 @@ def _generate_with_gemini(
 
     max_tokens = bounded_setting("AI_MAX_TOKENS", 800, 64, 2048)
     timeout_ms = bounded_setting("AI_TIMEOUT_SECONDS", 20, 2, 45) * 1000
+    generation_config = {"max_output_tokens": max_tokens}
+    thinking_level = os.getenv("GEMINI_THINKING_LEVEL", "").strip().lower()
+    if thinking_level in THINKING_LEVELS:
+        generation_config["thinking_level"] = thinking_level
 
     try:
         client = genai.Client(
@@ -219,7 +224,7 @@ def _generate_with_gemini(
             model=model,
             system_instruction=system_instruction,
             input=steps,
-            generation_config={"max_output_tokens": max_tokens},
+            generation_config=generation_config,
             store=False,
         )
         reply = getattr(interaction, "output_text", None)
@@ -298,7 +303,10 @@ def generate_reply(message: str, history: list[dict], context: dict) -> tuple[st
 
     if mode == "auto":
         if gemini_key:
-            return _generate_with_gemini(message, history, context, gemini_key, gemini_model)
+            try:
+                return _generate_with_gemini(message, history, context, gemini_key, gemini_model)
+            except ProviderUnavailable:
+                pass
         return _deterministic_reply(message, context, disabled_banner=False), "postgresql-analytics"
 
     raise ProviderUnavailable

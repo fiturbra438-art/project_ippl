@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS transaction_refund_items (
     item_type VARCHAR(30) NOT NULL,
     harga_beli_saat_refund NUMERIC(14,2) NOT NULL DEFAULT 0,
     qty INT NOT NULL CHECK (qty > 0),
-    jumlah NUMERIC(14,2) NOT NULL CHECK (jumlah > 0),
+    jumlah NUMERIC(14,2) NOT NULL CHECK (jumlah >= 0),
     UNIQUE (refund_id, transaction_item_id)
 );
 
@@ -205,6 +205,7 @@ CREATE TABLE IF NOT EXISTS stock_opnames (
     id SERIAL PRIMARY KEY,
     owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
+    product_id INT REFERENCES products(id) ON DELETE SET NULL,
     nama_unit VARCHAR(100) NOT NULL,
     nama_produk VARCHAR(150) NOT NULL,
     stok_sistem INT NOT NULL,
@@ -534,6 +535,7 @@ BEGIN
         v_prod_id := NULLIF(COALESCE((item->>'product_id')::INT, 0), 0);
         v_qty := COALESCE((item->>'qty')::INT, 1);
          v_harga := (item->>'harga_satuan')::NUMERIC;
+         v_harga_beli := 0;
          SELECT COALESCE(harga_beli, 0) INTO v_harga_beli FROM products WHERE id = v_prod_id;
          v_diskon_item := COALESCE((item->>'diskon')::NUMERIC, 0);
         v_subtotal := GREATEST((v_harga * v_qty) - v_diskon_item, 0);

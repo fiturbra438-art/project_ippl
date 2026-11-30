@@ -450,12 +450,13 @@ pub async fn create_stok_opname(
 
     // Catat ke tabel `stock_opnames`
     let row: Result<(i32,), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO stock_opnames (owner_id, unit_id, nama_unit, nama_produk, stok_sistem, stok_fisik, selisih, alasan, tanggal)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_DATE)
+        "INSERT INTO stock_opnames (owner_id, unit_id, product_id, nama_unit, nama_produk, stok_sistem, stok_fisik, selisih, alasan, tanggal)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_DATE)
          RETURNING id"
     )
     .bind(owner_id as i32)
     .bind(payload.unit_id as i32)
+    .bind(payload.product_id as i32)
     .bind(&nama_unit)
     .bind(&product_name)
     .bind(stok_sistem)

@@ -13,7 +13,7 @@ use tokio::sync::{Barrier, OnceCell};
 static CLUSTER: OnceCell<Result<TestCluster, String>> = OnceCell::const_new();
 static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(1);
 static COMPLETED_TESTS: AtomicUsize = AtomicUsize::new(0);
-const TOTAL_SUITE_TESTS: usize = 7;
+const TOTAL_SUITE_TESTS: usize = 9;
 
 const TEST_JWT_SECRET: &str = "integration_test_jwt_secret_minimum_32_characters_safe";
 
@@ -1548,6 +1548,209 @@ async fn test_07_observability_request_id_ready_and_metrics() {
         .unwrap();
     assert_eq!(degraded_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(degraded_ready.text().await.unwrap(), "not ready");
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_08_ai_fallback_chat_history_anomaly_resolve_and_forecast() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_08_ai_fallback_chat_history_anomaly_resolve_and_forecast")
+            .await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h.create_owner("Owner AI", "owner.ai@test.local").await;
+    let unit_id = h.create_unit(owner_id, "Cabang AI").await;
+    let _prod = h
+        .create_product_with_stock(owner_id, unit_id, "AI-1", "Item Kritis", 5_000, 9_000, 1)
+        .await;
+    let other_owner = h.create_owner("Owner Lain", "owner.lain@test.local").await;
+    let token = h.token_for("owner.ai@test.local", owner_id, "owner", owner_id);
+    let other_token = h.token_for("owner.lain@test.local", other_owner, "owner", other_owner);
+
+    // Chat: sesi baru dibuat & disimpan; conversation_id dikirim sebagai string (seperti Flutter)
+    let chat1: Value = h
+        .client
+        .post(format!("{}/api/ai/chat", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({ "message": "cek stok kritis" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(chat1["status"], "success");
+    let cid = chat1["data"]["conversation_id"].as_i64().unwrap();
+    assert!(chat1["data"]["reply"]
+        .as_str()
+        .unwrap()
+        .contains("Item Kritis"));
+
+    let chat2 = h
+        .client
+        .post(format!("{}/api/ai/chat", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({ "message": "omzet?", "conversation_id": cid.to_string() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat2.status(), StatusCode::OK);
+
+    let msgs: Value = h
+        .client
+        .get(format!(
+            "{}/api/ai/conversations/{cid}/messages",
+            h.base_url
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(msgs["messages"].as_array().unwrap().len(), 4);
+
+    // Isolasi tenant: owner lain tidak boleh membaca percakapan ini
+    let foreign = h
+        .client
+        .get(format!(
+            "{}/api/ai/conversations/{cid}/messages",
+            h.base_url
+        ))
+        .bearer_auth(&other_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+
+    // Anomali: stok kritis terdeteksi, bisa ditandai selesai & persisten
+    let an: Value = h
+        .client
+        .get(format!("{}/api/ai/anomali", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let first = &an["data"].as_array().unwrap()[0];
+    let key = first["anomaly_key"].as_str().unwrap().to_string();
+    assert_eq!(first["is_diselesaikan"], false);
+
+    let resolved = h
+        .client
+        .post(format!("{}/api/ai/anomali/resolve", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({ "anomaly_key": key, "resolved": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resolved.status(), StatusCode::OK);
+
+    let an2: Value = h
+        .client
+        .get(format!("{}/api/ai/anomali", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(an2["data"][0]["is_diselesaikan"], true);
+
+    // Forecast mengikuti kontrak Flutter (`proyeksi`) dan horizon
+    let fc: Value = h
+        .client
+        .get(format!(
+            "{}/api/ai/forecast/{unit_id}?horizon=30",
+            h.base_url
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fc["data"]["proyeksi"].as_array().unwrap().len(), 30);
+
+    let pf = h
+        .client
+        .get(format!("{}/api/ai/forecast/{unit_id}/products", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pf.status(), StatusCode::OK);
+
+    for path in ["reallocation", "portfolio"] {
+        let r = h
+            .client
+            .get(format!("{}/api/ai/{path}", h.base_url))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "endpoint {path}");
+    }
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_09_stok_opname_persists_and_lists() {
+    let Some(cluster) = acquire_cluster_or_skip("test_09_stok_opname_persists_and_lists").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h
+        .create_owner("Owner Opname", "owner.opname@test.local")
+        .await;
+    let unit = h.create_unit(owner_id, "Gudang Opname").await;
+    let prod_id = h
+        .create_product_with_stock(owner_id, unit, "OPN-01", "Gula 1kg", 10_000, 14_000, 10)
+        .await;
+    let token = h.token_for("owner.opname@test.local", owner_id, "owner", owner_id);
+
+    let created = h
+        .client
+        .post(format!("{}/api/gudang/opname", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "unit_id": unit,
+            "product_id": prod_id,
+            "stok_fisik": 7,
+            "alasan": "Barang rusak"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(h.get_stock(unit, prod_id).await, (7, 0));
+
+    let listed: Value = h
+        .client
+        .get(format!("{}/api/gudang/opname", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = listed["data"].as_array().expect("data array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["selisih"], -3);
+    assert_eq!(items[0]["product_id"], prod_id);
 
     h.teardown().await;
 }

@@ -137,7 +137,11 @@ class AiSuiteProvider extends ChangeNotifier {
   }
 
   Future<void> _fetchWhatIf() async {
-    if (_unitSumberSurplus == 0 || _unitPenerimaModal == 0) return;
+    if (_unitSumberSurplus == 0 ||
+        _unitPenerimaModal == 0 ||
+        _unitSumberSurplus == _unitPenerimaModal) {
+      return;
+    }
     try {
       final res = await ApiService.post('/ai/what-if', {
         'unit_sumber_id': _unitSumberSurplus,
@@ -233,6 +237,9 @@ class AiSuiteProvider extends ChangeNotifier {
             alasanAi: map['alasan_ai'] as String? ?? '',
             estimasiHematBiaya:
                 (map['estimasi_hemat_biaya'] as num?)?.toDouble() ?? 0,
+            productId: (map['product_id'] as num?)?.toInt() ?? 0,
+            unitSumberId: (map['unit_sumber_id'] as num?)?.toInt() ?? 0,
+            unitTujuanId: (map['unit_tujuan_id'] as num?)?.toInt() ?? 0,
           );
         }));
       notifyListeners();
@@ -263,12 +270,50 @@ class AiSuiteProvider extends ChangeNotifier {
             waktuDeteksi:
                 DateTime.tryParse(map['waktu_deteksi']?.toString() ?? '') ??
                     DateTime.now(),
+            anomalyKey: map['anomaly_key'] as String? ?? '',
+            isDiselesaikan: map['is_diselesaikan'] as bool? ?? false,
           );
         }));
       notifyListeners();
     } catch (e) {
       debugPrint('AiSuiteProvider.fetchAnomali error: $e');
     }
+  }
+
+  Future<bool> setAnomaliDiselesaikan(AnomaliModel anomali, bool selesai) async {
+    if (anomali.anomalyKey.isEmpty) return false;
+    final res = await ApiService.post('/ai/anomali/resolve', {
+      'anomaly_key': anomali.anomalyKey,
+      'resolved': selesai,
+    });
+    if (res == null || res['status'] != 'success') {
+      _lastError = res?['message'] as String? ?? 'Gagal menyimpan tindak lanjut.';
+      notifyListeners();
+      return false;
+    }
+    anomali.isDiselesaikan = selesai;
+    notifyListeners();
+    return true;
+  }
+
+  Future<String?> jalankanRealokasi(RealokasiStokAiModel r) async {
+    if (r.productId == 0 || r.unitSumberId == 0 || r.unitTujuanId == 0) {
+      return 'Data rekomendasi tidak lengkap.';
+    }
+    final res = await ApiService.post('/gudang/transfer', {
+      'unit_asal_id': r.unitSumberId,
+      'unit_tujuan_id': r.unitTujuanId,
+      'produk_id': r.productId,
+      'jumlah': r.jumlahPindah,
+    });
+    if (res == null || res['status'] != 'success') {
+      r.status = StatusRekomendasi.ditolak;
+      notifyListeners();
+      return res?['message'] as String? ?? 'Gagal membuat transfer stok.';
+    }
+    r.status = StatusRekomendasi.disetujui;
+    notifyListeners();
+    return null;
   }
 
   void setHorizonHari(int hari) {

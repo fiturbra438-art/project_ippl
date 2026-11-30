@@ -1393,12 +1393,12 @@ pub async fn refund_transaksi(
             )
             .bind(refund_id)
             .bind(item_id)
-                    .bind(product_id)
-                    .bind(&item_name)
-                    .bind(&item_type)
-                    .bind(harga_beli)
-                    .bind(qty)
-                    .bind(nilai_dec)
+            .bind(product_id)
+            .bind(&item_name)
+            .bind(&item_type)
+            .bind(harga_beli)
+            .bind(qty)
+            .bind(nilai_dec)
             .execute(&mut *tx)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

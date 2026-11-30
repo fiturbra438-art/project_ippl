@@ -411,12 +411,28 @@ class _AiHubScreenState extends State<AiHubScreen>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                      'Preview rekomendasi saja; perubahan stok belum didukung.',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontStyle: FontStyle.italic,
-                          color: AppTheme.textMuted)),
+                  const Expanded(
+                    child: Text(
+                        'Membuat pengajuan transfer (status pending); stok berubah setelah disetujui & dikirim di menu Gudang.',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontStyle: FontStyle.italic,
+                            color: AppTheme.textMuted)),
+                  ),
+                  if (r.status == StatusRekomendasi.pending)
+                    ElevatedButton(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final err = await context
+                            .read<AiSuiteProvider>()
+                            .jalankanRealokasi(r);
+                        messenger.showSnackBar(SnackBar(
+                          content: Text(err ??
+                              'Pengajuan transfer stok berhasil dibuat.'),
+                        ));
+                      },
+                      child: const Text('Ajukan Transfer'),
+                    ),
                 ],
               ),
             ],
@@ -550,11 +566,21 @@ class _AiHubScreenState extends State<AiHubScreen>
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: Color(0xFFDC2626))),
-                  if (!a.isDiselesaikan)
-                    const Text(
-                      'Preview saja; status tindak lanjut belum tersimpan.',
-                      style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                    ),
+                  TextButton(
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final ok = await context
+                          .read<AiSuiteProvider>()
+                          .setAnomaliDiselesaikan(a, !a.isDiselesaikan);
+                      if (!ok) {
+                        messenger.showSnackBar(const SnackBar(
+                            content: Text('Gagal menyimpan tindak lanjut.')));
+                      }
+                    },
+                    child: Text(a.isDiselesaikan
+                        ? 'Buka kembali'
+                        : 'Tandai selesai ditelusuri'),
+                  ),
                 ],
               ),
             ],

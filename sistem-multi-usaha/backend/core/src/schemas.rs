@@ -129,6 +129,7 @@ pub struct UpdateProdukRequest {
     pub harga_jual: Option<f64>,
     pub stok: Option<i32>,
     pub min_stok: Option<i32>,
+    pub unit_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

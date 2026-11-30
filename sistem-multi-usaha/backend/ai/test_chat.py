@@ -60,11 +60,11 @@ class ChatTests(unittest.TestCase):
             with self.assertRaises(ProviderUnavailable):
                 generate_reply("hello", [], {})
 
-    def test_deprecated_gemini_model_is_upgraded_to_hydrogen(self):
+    def test_deprecated_gemini_model_is_upgraded_to_default(self):
         self.assertEqual(normalize_gemini_model(""), DEFAULT_GEMINI_MODEL)
-        self.assertEqual(normalize_gemini_model("gemini-2.5-flash"), "gemini-4-hydrogen")
-        self.assertEqual(normalize_gemini_model("gemini-2.0-pro"), "gemini-4-hydrogen")
-        self.assertEqual(normalize_gemini_model("gemini-1.5-flash"), "gemini-4-hydrogen")
+        self.assertEqual(normalize_gemini_model("gemini-2.5-flash"), DEFAULT_GEMINI_MODEL)
+        self.assertEqual(normalize_gemini_model("gemini-2.0-pro"), DEFAULT_GEMINI_MODEL)
+        self.assertEqual(normalize_gemini_model("gemini-1.5-flash"), DEFAULT_GEMINI_MODEL)
         self.assertEqual(
             normalize_gemini_model("gemini-3.5-flash-lite"), "gemini-3.5-flash-lite"
         )
@@ -82,7 +82,8 @@ class ChatTests(unittest.TestCase):
                 {
                     "AI_CHAT_MODE": "gemini",
                     "GEMINI_API_KEY": "test_dummy_key_not_real",
-                    "GEMINI_MODEL": "gemini-4-hydrogen",
+                    "GEMINI_MODEL": "gemini-3.1-flash-lite",
+                    "GEMINI_THINKING_LEVEL": "minimal",
                     "AI_MAX_TOKENS": "512",
                 },
                 clear=False,
@@ -101,12 +102,15 @@ class ChatTests(unittest.TestCase):
                 )
 
         self.assertEqual(reply, "Omzet bersih Anda Rp 500.000 dengan stok aman.")
-        self.assertEqual(source, "gemini:gemini-4-hydrogen")
+        self.assertEqual(source, "gemini:gemini-3.1-flash-lite")
         mock_ctor.assert_called_once()
         call_kwargs = fake_client.interactions.create.call_args.kwargs
-        self.assertEqual(call_kwargs["model"], "gemini-4-hydrogen")
+        self.assertEqual(call_kwargs["model"], "gemini-3.1-flash-lite")
         self.assertFalse(call_kwargs["store"])
-        self.assertEqual(call_kwargs["generation_config"], {"max_output_tokens": 512})
+        self.assertEqual(
+            call_kwargs["generation_config"],
+            {"max_output_tokens": 512, "thinking_level": "minimal"},
+        )
         self.assertEqual(len(call_kwargs["input"]), 3)
         self.assertEqual(call_kwargs["input"][0]["type"], "user_input")
         self.assertEqual(call_kwargs["input"][1]["type"], "model_output")
@@ -131,6 +135,22 @@ class ChatTests(unittest.TestCase):
             )
         self.assertEqual(source, "postgresql-analytics")
         self.assertIn("Kopi Arabika", reply)
+
+    def test_auto_mode_falls_back_when_gemini_fails(self):
+        fake_client = MagicMock()
+        fake_client.interactions.create.side_effect = RuntimeError("boom")
+        with patch("google.genai.Client", return_value=fake_client):
+            with patch.dict(
+                os.environ,
+                {"AI_CHAT_MODE": "auto", "GEMINI_API_KEY": "fake", "AI_API_KEY": ""},
+                clear=False,
+            ):
+                reply, source = generate_reply(
+                    "halo",
+                    [],
+                    {"summary": {"units": 1, "products": 1, "revenue": 0}, "units_first_20": [], "low_stock_first_20": []},
+                )
+        self.assertEqual(source, "postgresql-analytics")
 
     def test_bounds(self):
         with patch.dict(os.environ, {"TEST_LIMIT": "999"}, clear=False):

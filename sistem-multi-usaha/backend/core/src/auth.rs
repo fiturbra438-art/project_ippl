@@ -475,11 +475,15 @@ pub async fn login_owner(
     let owner = match owner_row {
         Ok(Some(o)) => o,
         _ => {
+            let _ = verify(
+                &payload.password,
+                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y",
+            );
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<serde_json::Value> {
                     status: "error".to_string(),
-                    message: "Email atau kata sandi Owner tidak cocok.".to_string(),
+                    message: "Email atau kata sandi tidak cocok.".to_string(),
                     data: None,
                 }),
             );
@@ -500,7 +504,7 @@ pub async fn login_owner(
             StatusCode::UNAUTHORIZED,
             Json(ApiResponse::<serde_json::Value> {
                 status: "error".to_string(),
-                message: "Email atau kata sandi Owner tidak cocok.".to_string(),
+                message: "Email atau kata sandi tidak cocok.".to_string(),
                 data: None,
             }),
         );
@@ -743,7 +747,7 @@ pub async fn verify_owner_2fa(
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<OwnerAuthResponse> {
                     status: "error".to_string(),
-                    message: "Email atau kata sandi Owner tidak cocok.".to_string(),
+                    message: "Email atau kata sandi tidak cocok.".to_string(),
                     data: None,
                 }),
             );
@@ -764,7 +768,7 @@ pub async fn verify_owner_2fa(
             StatusCode::UNAUTHORIZED,
             Json(ApiResponse::<OwnerAuthResponse> {
                 status: "error".to_string(),
-                message: "Email atau kata sandi Owner tidak cocok.".to_string(),
+                message: "Email atau kata sandi tidak cocok.".to_string(),
                 data: None,
             }),
         );
@@ -1022,6 +1026,10 @@ pub async fn login_karyawan(
     let karyawan = match user_row {
         Ok(Some(k)) => k,
         _ => {
+            let _ = verify(
+                &payload.password,
+                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y",
+            );
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<KaryawanAuthResponse> {

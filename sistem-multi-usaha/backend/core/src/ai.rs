@@ -148,15 +148,14 @@ pub async fn chat_ai(
     };
 
     let session_id: i32 = if let Some(cid) = payload.conversation_id {
-        let existing: Option<i32> = sqlx::query_scalar(
-            "SELECT id FROM chat_sessions WHERE id = $1 AND owner_id = $2",
-        )
-        .bind(cid as i32)
-        .bind(owner_id as i32)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
+        let existing: Option<i32> =
+            sqlx::query_scalar("SELECT id FROM chat_sessions WHERE id = $1 AND owner_id = $2")
+                .bind(cid as i32)
+                .bind(owner_id as i32)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
         let Some(found_id) = existing else {
             return (
                 StatusCode::NOT_FOUND,
@@ -543,7 +542,8 @@ pub async fn get_forecast(
     } else {
         (
             "Stabil (+4.5%)".to_string(),
-            "Pertahankan stok produk utama dan tambahkan cadangan 15-20% menjelang akhir pekan.".to_string(),
+            "Pertahankan stok produk utama dan tambahkan cadangan 15-20% menjelang akhir pekan."
+                .to_string(),
         )
     };
 
@@ -707,7 +707,16 @@ pub async fn get_anomali(State(state): State<Arc<AppState>>, claims: Claims) -> 
 
     let rows_kritis = sqlx::query_as::<
         _,
-        (i32, i32, String, String, i32, i32, i32, rust_decimal::Decimal),
+        (
+            i32,
+            i32,
+            String,
+            String,
+            i32,
+            i32,
+            i32,
+            rust_decimal::Decimal,
+        ),
     >(
         "SELECT v.product_id, v.unit_id, v.nama_unit, v.nama_produk,
                 v.stok_saat_ini, v.batas_minimum, v.kebutuhan_restok, v.harga_beli
@@ -846,13 +855,11 @@ pub async fn resolve_anomali(
         .execute(&state.db)
         .await
     } else {
-        sqlx::query(
-            "DELETE FROM ai_anomaly_resolutions WHERE owner_id = $1 AND anomaly_key = $2",
-        )
-        .bind(claims.owner_id as i32)
-        .bind(&key)
-        .execute(&state.db)
-        .await
+        sqlx::query("DELETE FROM ai_anomaly_resolutions WHERE owner_id = $1 AND anomaly_key = $2")
+            .bind(claims.owner_id as i32)
+            .bind(&key)
+            .execute(&state.db)
+            .await
     };
 
     if let Err(e) = db_res {
