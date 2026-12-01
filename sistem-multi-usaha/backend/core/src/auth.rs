@@ -253,6 +253,46 @@ impl FromRequestParts<Arc<AppState>> for Claims {
     }
 }
 
+// PROFIL SESI SAAT INI (Claims sudah memvalidasi akun aktif ke DB)
+pub async fn me(State(state): State<Arc<AppState>>, claims: Claims) -> impl IntoResponse {
+    let row = sqlx::query_as::<_, (String, String, Option<String>, Option<i32>)>(
+        "SELECT nama, email, tier, sisa_kuota_ai FROM users WHERE id::bigint = $1",
+    )
+    .bind(claims.user_id)
+    .fetch_optional(&state.db)
+    .await;
+    let Ok(Some((nama, email, tier, sisa_kuota_ai))) = row else {
+        return access_error(StatusCode::UNAUTHORIZED);
+    };
+    let unit_akses_ids: Vec<i64> = if claims.role == "owner" {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("SELECT unit_id::bigint FROM user_units WHERE user_id::bigint = $1")
+            .bind(claims.user_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default()
+    };
+    (
+        StatusCode::OK,
+        Json(ApiResponse {
+            status: "success".to_string(),
+            message: "Sesi valid.".to_string(),
+            data: Some(serde_json::json!({
+                "id": claims.user_id,
+                "nama": nama,
+                "email": email,
+                "peran": claims.role,
+                "owner_id": claims.owner_id,
+                "tier": tier,
+                "sisa_kuota_ai": sisa_kuota_ai,
+                "unit_akses_ids": unit_akses_ids,
+            })),
+        }),
+    )
+        .into_response()
+}
+
 /// Otorisasi terpusat untuk endpoint administratif.
 #[allow(clippy::result_large_err)]
 pub fn ensure_roles(claims: &Claims, allowed: &[&str]) -> Result<(), Response> {

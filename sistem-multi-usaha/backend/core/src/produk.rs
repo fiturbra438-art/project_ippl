@@ -829,7 +829,8 @@ pub async fn update_produk(
                     StatusCode::CONFLICT,
                     Json(ApiResponse::<ProdukModel> {
                         status: "error".to_string(),
-                        message: "Stok baru lebih kecil dari jumlah yang sedang direservasi.".to_string(),
+                        message: "Stok baru lebih kecil dari jumlah yang sedang direservasi."
+                            .to_string(),
                         data: None,
                     }),
                 )
@@ -850,7 +851,14 @@ pub async fn update_produk(
     }
     if let Some(value) = payload.min_stok {
         let unit_id = target_unit_id.expect("unit target sudah divalidasi");
-        let result = sqlx::query("UPDATE inventories SET min_stock = $1 WHERE product_id = $2 AND unit_id = $3").bind(value).bind(id as i32).bind(unit_id).execute(&mut *tx).await;
+        let result = sqlx::query(
+            "UPDATE inventories SET min_stock = $1 WHERE product_id = $2 AND unit_id = $3",
+        )
+        .bind(value)
+        .bind(id as i32)
+        .bind(unit_id)
+        .execute(&mut *tx)
+        .await;
         if let Err(error) = result {
             return (
                 StatusCode::BAD_REQUEST,

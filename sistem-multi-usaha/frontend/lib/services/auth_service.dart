@@ -1,4 +1,5 @@
 import 'api_service.dart';
+import 'token_storage.dart';
 
 class AuthService {
   // Login Owner -> Memicu 2FA
@@ -20,6 +21,7 @@ class AuthService {
       final token = res['data']['token'] as String?;
       if (token != null) {
         ApiService.authToken = token;
+        await TokenStorage.store.write(token);
       }
     }
     return res;
@@ -42,6 +44,7 @@ class AuthService {
       final token = res['data']['token'] as String?;
       if (token != null) {
         ApiService.authToken = token;
+        await TokenStorage.store.write(token);
       }
     }
     return res;
@@ -62,6 +65,7 @@ class AuthService {
       final token = res['data']['token'] as String?;
       if (token != null) {
         ApiService.authToken = token;
+        await TokenStorage.store.write(token);
       }
     }
     return res;

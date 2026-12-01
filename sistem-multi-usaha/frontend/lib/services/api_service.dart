@@ -37,6 +37,8 @@ class ApiService {
 
   static String? authToken;
 
+  static void Function()? onUnauthorized;
+
   static Map<String, String> get headers {
     final map = <String, String>{
       'Content-Type': 'application/json',
@@ -52,6 +54,11 @@ class ApiService {
   static Map<String, dynamic> _parseOrError(
       http.Response res, String endpoint) {
     final isSuccessStatus = res.statusCode >= 200 && res.statusCode < 300;
+    if (res.statusCode == 401 &&
+        (authToken?.isNotEmpty ?? false) &&
+        !endpoint.startsWith('/auth/')) {
+      onUnauthorized?.call();
+    }
     if (res.body.isNotEmpty) {
       try {
         final decoded = jsonDecode(res.body);

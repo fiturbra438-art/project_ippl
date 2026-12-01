@@ -34,7 +34,8 @@ void main() {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(
+            create: (_) => AuthProvider()..restoreSession()),
         ChangeNotifierProvider(create: (_) => DashboardProvider()),
         ChangeNotifierProvider(create: (_) => UsahaProvider()),
         ChangeNotifierProvider(create: (_) => TransaksiProvider()),
@@ -86,6 +87,10 @@ class _AppEntryWrapper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+
+    if (auth.isRestoring) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
 
     if (!auth.isAuthenticated) {
       return const LoginScreen();

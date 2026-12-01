@@ -182,6 +182,7 @@ pub fn build_app(
             post(auth::upgrade_owner_tier),
         )
         .route("/api/auth/karyawan/login", post(auth::login_karyawan))
+        .route("/api/auth/me", get(auth::me))
         // ==================== 2. MODUL UNIT USAHA ====================
         .route(
             "/api/usaha",

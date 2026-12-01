@@ -48,6 +48,29 @@ pub(crate) fn hitung_nilai_refund(
     nilai.max(rust_decimal::Decimal::ZERO)
 }
 
+pub(crate) fn distribusi_void(
+    mut nilai_items: Vec<rust_decimal::Decimal>,
+    total_target: rust_decimal::Decimal,
+) -> Vec<rust_decimal::Decimal> {
+    if nilai_items.is_empty() {
+        return nilai_items;
+    }
+    let sum: rust_decimal::Decimal = nilai_items.iter().sum();
+    let delta = total_target - sum;
+    if delta == rust_decimal::Decimal::ZERO {
+        return nilai_items;
+    }
+    let idx = nilai_items
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.cmp(b.1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    nilai_items[idx] = (nilai_items[idx] + delta)
+        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    nilai_items
+}
+
 pub(crate) fn refund_masih_boleh(
     total: rust_decimal::Decimal,
     sudah: rust_decimal::Decimal,
@@ -602,6 +625,29 @@ pub async fn checkout_pos(
         .clone()
         .unwrap_or_else(|| "fleksibel".to_string());
     let diskon_dec = rust_decimal::Decimal::from_f64_retain(diskon_nominal).unwrap_or_default();
+
+    // Tolak checkout dengan total <= 0 (mis. diskon 100%) sebelum menyentuh data.
+    let total_cek: Option<rust_decimal::Decimal> =
+        sqlx::query_scalar("SELECT fn_hitung_total_belanja($1::jsonb, $2::numeric)")
+            .bind(&items_json)
+            .bind(diskon_dec)
+            .fetch_one(&state.db)
+            .await
+            .ok()
+            .flatten();
+    if let Some(total) = total_cek {
+        if total <= rust_decimal::Decimal::ZERO {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::<TransaksiModel> {
+                    status: "error".to_string(),
+                    message: "Total transaksi harus lebih besar dari nol.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    }
 
     let result: Result<
         (
@@ -1353,7 +1399,13 @@ pub async fn refund_transaksi(
                 sisa <= 0 || request_qty.get(&row.0).copied().unwrap_or(0) == sisa
             });
             if seluruh_sisa_terpilih {
-                total_refund = (total_dec - already).max(rust_decimal::Decimal::ZERO);
+                let target = (total_dec - already).max(rust_decimal::Decimal::ZERO);
+                let nilai_vec: Vec<rust_decimal::Decimal> = rencana.iter().map(|r| r.5).collect();
+                let adjusted = distribusi_void(nilai_vec, target);
+                for (item, nilai) in rencana.iter_mut().zip(adjusted) {
+                    item.5 = nilai;
+                }
+                total_refund = rencana.iter().map(|r| r.5).sum();
             }
         }
         if !refund_masih_boleh(total_dec, already, total_refund) {
@@ -2179,7 +2231,7 @@ pub async fn update_service_status(
 
 #[cfg(test)]
 mod refund_tests {
-    use super::{hitung_nilai_refund, refund_masih_boleh};
+    use super::{distribusi_void, hitung_nilai_refund, refund_masih_boleh};
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
@@ -2233,5 +2285,18 @@ mod refund_tests {
         assert!(!refund_masih_boleh(dec("100"), dec("40"), dec("60.01")));
         assert!(!refund_masih_boleh(dec("100"), dec("100"), dec("1")));
         assert!(!refund_masih_boleh(dec("100"), dec("0"), Decimal::ZERO));
+    }
+
+    #[test]
+    fn void_distribution_makes_items_sum_to_header() {
+        let hasil = distribusi_void(vec![dec("30000.00"), dec("60000.00")], dec("90000.01"));
+        assert_eq!(hasil.iter().sum::<Decimal>(), dec("90000.01"));
+        assert_eq!(hasil[0], dec("30000.00"));
+        assert_eq!(hasil[1], dec("60000.01"));
+
+        let sama = distribusi_void(vec![dec("10.00"), dec("20.00")], dec("30.00"));
+        assert_eq!(sama, vec![dec("10.00"), dec("20.00")]);
+
+        assert!(distribusi_void(Vec::new(), dec("5")).is_empty());
     }
 }

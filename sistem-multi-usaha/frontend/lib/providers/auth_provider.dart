@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import '../models/user_model.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../services/token_storage.dart';
 
 typedef ApiGet = Future<Map<String, dynamic>?> Function(String endpoint);
 typedef ApiPut = Future<Map<String, dynamic>?> Function(
@@ -12,7 +13,9 @@ class AuthProvider extends ChangeNotifier {
   AuthProvider({ApiGet? get, ApiPut? put, ApiDelete? delete})
       : _get = get ?? ApiService.get,
         _put = put ?? ApiService.put,
-        _delete = delete ?? ApiService.delete;
+        _delete = delete ?? ApiService.delete {
+    ApiService.onUnauthorized = _handleUnauthorized;
+  }
 
   final ApiGet _get;
   final ApiPut _put;
@@ -22,6 +25,7 @@ class AuthProvider extends ChangeNotifier {
 
   int? _selectedUnitId; // null = semua unit (konsolidasi owner)
   bool _isAwaiting2FA = false;
+  bool _isRestoring = true;
   String _tempEmail = '';
   String _tempPassword = '';
   String? _lastError;
@@ -34,6 +38,7 @@ class AuthProvider extends ChangeNotifier {
   UserModel? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;
   bool get isAwaiting2FA => _isAwaiting2FA;
+  bool get isRestoring => _isRestoring;
   int? get selectedUnitId => _selectedUnitId;
   String? get lastError => _lastError;
   List<UserModel> get penggunaList => _penggunaList;
@@ -129,6 +134,8 @@ class AuthProvider extends ChangeNotifier {
 
   UserRole matchRoleFromString(String str) {
     switch (str.toLowerCase()) {
+      case 'owner':
+        return UserRole.owner;
       case 'manager':
         return UserRole.manager;
       case 'admin_gudang':
@@ -286,7 +293,47 @@ class AuthProvider extends ChangeNotifier {
     _selectedUnitId = null;
     _lastError = null;
     ApiService.authToken = null;
+    TokenStorage.store.clear();
     notifyListeners();
+  }
+
+  void _handleUnauthorized() {
+    if (_currentUser == null) return;
+    _lastError = 'Sesi berakhir. Silakan login kembali.';
+    logout();
+  }
+
+  Future<void> restoreSession() async {
+    try {
+      final token = await TokenStorage.store.read();
+      if (token == null || token.isEmpty) return;
+      ApiService.authToken = token;
+      final res = await _get('/auth/me');
+      final data = res?['data'];
+      if (res?['status'] != 'success' || data is! Map) {
+        ApiService.authToken = null;
+        await TokenStorage.store.clear();
+        return;
+      }
+      final peran = matchRoleFromString(data['peran'] as String? ?? 'kasir');
+      _currentUser = UserModel(
+        id: (data['id'] as num?)?.toInt() ?? 0,
+        nama: data['nama'] as String? ?? '',
+        email: data['email'] as String? ?? '',
+        role: peran,
+        unitAksesIds: (data['unit_akses_ids'] as List? ?? [])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        isAktif: true,
+        is2FAAktif: peran == UserRole.owner,
+      );
+    } catch (e) {
+      debugPrint('AuthProvider.restoreSession error: $e');
+      ApiService.authToken = null;
+    } finally {
+      _isRestoring = false;
+      notifyListeners();
+    }
   }
 
   void tambahPengguna(UserModel user) {

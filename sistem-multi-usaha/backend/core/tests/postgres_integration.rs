@@ -13,7 +13,7 @@ use tokio::sync::{Barrier, OnceCell};
 static CLUSTER: OnceCell<Result<TestCluster, String>> = OnceCell::const_new();
 static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(1);
 static COMPLETED_TESTS: AtomicUsize = AtomicUsize::new(0);
-const TOTAL_SUITE_TESTS: usize = 9;
+const TOTAL_SUITE_TESTS: usize = 12;
 
 const TEST_JWT_SECRET: &str = "integration_test_jwt_secret_minimum_32_characters_safe";
 
@@ -1751,6 +1751,193 @@ async fn test_09_stok_opname_persists_and_lists() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["selisih"], -3);
     assert_eq!(items[0]["product_id"], prod_id);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_10_update_produk_unit_scoped_me_and_zero_total_checkout() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_10_update_produk_unit_scoped_me_and_zero_total_checkout")
+            .await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h
+        .create_owner("Owner Audit", "owner.audit@test.local")
+        .await;
+    let unit_a = h.create_unit(owner_id, "Unit A").await;
+    let unit_b = h.create_unit(owner_id, "Unit B").await;
+    let prod_id = h
+        .create_product_with_stock(owner_id, unit_a, "AUD-01", "Tisu", 5_000, 8_000, 10)
+        .await;
+    // Produk yang sama juga ada di unit B (mensimulasikan stok tersebar).
+    sqlx::query("INSERT INTO inventories (unit_id, product_id, qty, reserved_qty, min_stock) VALUES ($1, $2, 7, 0, 2)")
+        .bind(unit_b as i32)
+        .bind(prod_id as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    let token = h.token_for("owner.audit@test.local", owner_id, "owner", owner_id);
+
+    // Tanpa unit_id dan produk ada di >1 unit -> 409.
+    let ambiguous = h
+        .client
+        .put(format!("{}/api/produk/{prod_id}", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({ "stok": 15 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ambiguous.status(), StatusCode::CONFLICT);
+
+    // Dengan unit_id, hanya unit A yang berubah.
+    let scoped = h
+        .client
+        .put(format!("{}/api/produk/{prod_id}", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({ "stok": 15, "unit_id": unit_a }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scoped.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(unit_a, prod_id).await, (15, 0));
+    assert_eq!(h.get_stock(unit_b, prod_id).await, (7, 0));
+
+    // /auth/me valid -> 200
+    let me = h
+        .client
+        .get(format!("{}/api/auth/me", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+    let me_json: Value = me.json().await.unwrap();
+    assert_eq!(me_json["data"]["email"], "owner.audit@test.local");
+    assert_eq!(me_json["data"]["peran"], "owner");
+
+    // /auth/me untuk akun nonaktif -> 401
+    sqlx::query("UPDATE users SET aktif = false WHERE id = $1")
+        .bind(owner_id as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let me_disabled = h
+        .client
+        .get(format!("{}/api/auth/me", h.base_url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me_disabled.status(), StatusCode::UNAUTHORIZED);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_11_zero_total_checkout_rejected() {
+    let Some(cluster) = acquire_cluster_or_skip("test_11_zero_total_checkout_rejected").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h.create_owner("Owner Zero", "owner.zero@test.local").await;
+    let unit = h.create_unit(owner_id, "Unit Zero").await;
+    let prod = h
+        .create_product_with_stock(owner_id, unit, "ZRO-01", "Barang Gratis", 1_000, 10_000, 5)
+        .await;
+    let token = h.token_for("owner.zero@test.local", owner_id, "owner", owner_id);
+
+    // Diskon item membuat total 0 -> ditolak 400.
+    let resp = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [ { "produk_id": prod, "jumlah": 1, "tipe": "barang", "harga_satuan": 0.0 } ],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.get_stock(unit, prod).await, (5, 0));
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_12_void_with_transaction_discount_items_sum_to_header() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_12_void_with_transaction_discount_items_sum_to_header").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h.create_owner("Owner Void", "owner.void@test.local").await;
+    let unit = h.create_unit(owner_id, "Unit Void").await;
+    let p1 = h
+        .create_product_with_stock(owner_id, unit, "VOD-01", "Barang A", 5_000, 10_000, 10)
+        .await;
+    let p2 = h
+        .create_product_with_stock(owner_id, unit, "VOD-02", "Barang B", 7_000, 15_000, 10)
+        .await;
+    let token = h.token_for("owner.void@test.local", owner_id, "owner", owner_id);
+
+    // 1x10.000 + 3x15.000 = 55.000, diskon transaksi 7.777 -> total 47.223
+    let checkout: Value = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [
+                { "produk_id": p1, "jumlah": 1, "tipe": "barang" },
+                { "produk_id": p2, "jumlah": 3, "tipe": "barang" }
+            ],
+            "diskon_nominal": 7777.0,
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let trx_id = checkout["data"]["id"].as_i64().expect("checkout sukses");
+
+    let void = h
+        .client
+        .post(format!("{}/api/transaksi/{trx_id}/refund", h.base_url))
+        .bearer_auth(&token)
+        .json(&json!({
+            "alasan": "Batal total",
+            "idempotency_key": "void-diskon-1",
+            "void": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(void.status(), StatusCode::CREATED);
+
+    let (header, items_sum): (rust_decimal::Decimal, rust_decimal::Decimal) = sqlx::query_as(
+        "SELECT r.jumlah, COALESCE((SELECT SUM(ri.jumlah) FROM transaction_refund_items ri WHERE ri.refund_id = r.id), 0)
+         FROM transaction_refunds r WHERE r.transaction_id = $1",
+    )
+    .bind(trx_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(header, items_sum);
+    assert_eq!(h.get_stock(unit, p1).await.0, 10);
+    assert_eq!(h.get_stock(unit, p2).await.0, 10);
 
     h.teardown().await;
 }
