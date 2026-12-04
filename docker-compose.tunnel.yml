@@ -1,0 +1,54 @@
+services:
+  db:
+    ports: !reset []
+    networks:
+      - internal_net
+
+  backend-ai:
+    ports: !reset []
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    networks:
+      - internal_net
+      - tunnel_egress_net
+
+  backend-core:
+    ports: !override
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    environment:
+      APP_ENV: production
+      TRUST_PROXY_HEADERS: "true"
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://multi-usaha.my.id,https://www.multi-usaha.my.id,http://localhost:8000}
+      METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+    networks:
+      - internal_net
+      - tunnel_egress_net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: usaha_cloudflared_tunnel
+    restart: unless-stopped
+    user: "${CLOUDFLARED_UID_GID:-1000:1000}"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    depends_on:
+      backend-core:
+        condition: service_healthy
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    volumes:
+      - ${CLOUDFLARE_TUNNEL_CONFIG:-${HOME}/.cloudflared/config-multi-usaha.yml}:/etc/cloudflared/config.yml:ro
+      - ${CLOUDFLARE_TUNNEL_CRED_FILE:-${HOME}/.cloudflared/multi-usaha-cred.json}:/etc/cloudflared/credentials.json:ro
+    networks:
+      - tunnel_egress_net
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true
+  tunnel_egress_net:
+    driver: bridge

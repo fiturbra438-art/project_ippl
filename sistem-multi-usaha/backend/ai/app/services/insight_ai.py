@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.security import Claims
 
 DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
 THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
 DEPRECATED_GEMINI_PREFIXES = ("gemini-2.5-", "gemini-2.0-", "gemini-1.5-")
 
@@ -215,24 +216,32 @@ def _generate_with_gemini(
     if thinking_level in THINKING_LEVELS:
         generation_config["thinking_level"] = thinking_level
 
+    candidate_models = [model] + [m for m in GEMINI_FALLBACK_MODELS if m != model]
+
     try:
         client = genai.Client(
             api_key=api_key,
             http_options={"timeout": timeout_ms},
         )
-        interaction = client.interactions.create(
-            model=model,
-            system_instruction=system_instruction,
-            input=steps,
-            generation_config=generation_config,
-            store=False,
-        )
-        reply = getattr(interaction, "output_text", None)
-        if not isinstance(reply, str) or not reply.strip() or len(reply) > 16000:
-            raise ValueError("Empty or oversized Gemini output")
-        return reply.strip(), f"gemini:{model}"
     except Exception:
         raise ProviderUnavailable from None
+
+    for candidate in candidate_models:
+        try:
+            interaction = client.interactions.create(
+                model=candidate,
+                system_instruction=system_instruction,
+                input=steps,
+                generation_config=generation_config,
+                store=False,
+            )
+            reply = getattr(interaction, "output_text", None)
+            if isinstance(reply, str) and reply.strip() and len(reply) <= 16000:
+                return reply.strip(), f"gemini:{candidate}"
+        except Exception:
+            continue
+
+    raise ProviderUnavailable
 
 
 def _generate_with_openai(

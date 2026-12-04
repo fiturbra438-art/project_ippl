@@ -92,6 +92,14 @@ pub fn extract_client_ip(
     trust_proxy_headers: bool,
 ) -> String {
     if trust_proxy_headers {
+        if let Some(cf_ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|h| h.to_str().ok())
+        {
+            if let Ok(ip) = cf_ip.trim().parse::<IpAddr>() {
+                return ip.to_string();
+            }
+        }
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|h| h.to_str().ok()) {
             if let Some(ip) = xff
                 .split(',')
