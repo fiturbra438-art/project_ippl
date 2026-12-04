@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
 import '../widgets/app_navigator.dart';
+import '../widgets/qris_config_dialog.dart';
 import 'dashboard_screen.dart';
 import 'pos_screen.dart';
 
@@ -331,6 +332,20 @@ class UsahaScreen extends StatelessWidget {
                 ),
               Row(
                 children: [
+                  if (usaha.hasPos && context.read<AuthProvider>().currentUser?.role == UserRole.owner)
+                    IconButton(
+                      tooltip: 'Atur QRIS GoBiz',
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 20, color: AppTheme.accentGreen),
+                      onPressed: () {
+                        showDialog(
+                          context: context,
+                          builder: (_) => QrisConfigDialog(
+                            unitId: usaha.id,
+                            unitName: usaha.nama,
+                          ),
+                        );
+                      },
+                    ),
                   IconButton(
                     tooltip: usaha.hasPos ? 'Matikan Fitur Kasir' : 'Aktifkan Fitur Kasir',
                     icon: Icon(
@@ -413,6 +428,20 @@ class UsahaScreen extends StatelessWidget {
                 const Text('Tanpa Kasir', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
               Row(
                 children: [
+                  if (usaha.hasPos && context.read<AuthProvider>().currentUser?.role == UserRole.owner)
+                    IconButton(
+                      tooltip: 'Atur QRIS GoBiz',
+                      icon: const Icon(Icons.qr_code_2_rounded, color: AppTheme.accentGreen),
+                      onPressed: () {
+                        showDialog(
+                          context: context,
+                          builder: (_) => QrisConfigDialog(
+                            unitId: usaha.id,
+                            unitName: usaha.nama,
+                          ),
+                        );
+                      },
+                    ),
                   IconButton(
                     tooltip: 'Lihat Detail Unit',
                     icon: const Icon(Icons.info_outline_rounded, color: AppTheme.primaryBlue),

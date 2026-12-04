@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/produk.dart';
+import '../models/qris_models.dart';
 import '../services/api_service.dart';
 
 enum ItemType { barang, rental, jasa }
@@ -268,12 +269,7 @@ class PosProvider extends ChangeNotifier {
     return false;
   }
 
-  // 4. Checkout kasir via API (sp_proses_checkout_kasir & trigger update stok/omzet)
-  Future<bool> checkoutAPI(int unitId, String metodeBayarStr, {String? keterangan}) async {
-    if (_keranjang.isEmpty) return false;
-    _lastError = null;
-
-    // Kirim struktur item lengkap (id produk opsional, nama custom, tipe, tarif sewa/jasa, durasi sewa, catatan, diskon per item)
+  Map<String, dynamic> _buildCheckoutPayload(int unitId, String metodeBayarStr, {String? keterangan}) {
     final itemsPayload = _keranjang.map((c) {
       return {
         'produk_id': c.produk?.id,
@@ -315,7 +311,7 @@ class PosProvider extends ChangeNotifier {
     final finalKeterangan = (keterangan ?? '') +
         (detailCatatan.isNotEmpty ? ' [${detailCatatan.toString().trim()}]' : '');
 
-    final payload = <String, dynamic>{
+    return <String, dynamic>{
       'unit_id': unitId,
       'items': itemsPayload,
       'metode_pembayaran': metodeBayarStr,
@@ -325,6 +321,14 @@ class PosProvider extends ChangeNotifier {
       'operation_mode': _modeOperasi.name,
       'diskon_nominal': nominalDiskon,
     };
+  }
+
+  // 4. Checkout kasir via API (sp_proses_checkout_kasir & trigger update stok/omzet)
+  Future<bool> checkoutAPI(int unitId, String metodeBayarStr, {String? keterangan}) async {
+    if (_keranjang.isEmpty) return false;
+    _lastError = null;
+
+    final payload = _buildCheckoutPayload(unitId, metodeBayarStr, keterangan: keterangan);
 
     try {
       final res = await ApiService.post('/pos/checkout', payload);
@@ -341,6 +345,104 @@ class PosProvider extends ChangeNotifier {
 
     notifyListeners();
     return false;
+  }
+
+  // 4b. Buat sesi pembayaran QRIS Dinamis (GoBiz + kode unik +1..99)
+  Future<QrisPaymentSession?> createQrisPayment(int unitId, {String? keterangan}) async {
+    if (_keranjang.isEmpty) return null;
+    _lastError = null;
+
+    final payload = _buildCheckoutPayload(
+      unitId,
+      'QRIS',
+      keterangan: keterangan ?? 'Order Kasir POS - QRIS GoBiz',
+    );
+    payload.remove('metode_pembayaran');
+
+    try {
+      final res = await ApiService.post('/pos/qris/create', payload);
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        return QrisPaymentSession.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+      _lastError = res?['message'] as String? ?? 'Gagal membuat tagihan QRIS.';
+    } catch (e) {
+      debugPrint('PosProvider.createQrisPayment error: $e');
+      _lastError = 'Gagal membuat tagihan QRIS: $e';
+    }
+    notifyListeners();
+    return null;
+  }
+
+  // 4c. Cek status sesi QRIS (dipanggil polling dialog tiap 3 detik)
+  Future<QrisPaymentSession?> fetchQrisPaymentStatus(String paymentCode) async {
+    try {
+      final res = await ApiService.get('/pos/qris/$paymentCode/status');
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        return QrisPaymentSession.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+    } catch (e) {
+      debugPrint('PosProvider.fetchQrisPaymentStatus error: $e');
+    }
+    return null;
+  }
+
+  // 4d. Batalkan tagihan QRIS yang masih pending
+  Future<bool> cancelQrisPayment(String paymentCode) async {
+    _lastError = null;
+    try {
+      final res = await ApiService.post('/pos/qris/$paymentCode/cancel', {});
+      if (res != null && res['status'] == 'success') {
+        return true;
+      }
+      _lastError = res?['message'] as String? ?? 'Gagal membatalkan tagihan QRIS.';
+    } catch (e) {
+      debugPrint('PosProvider.cancelQrisPayment error: $e');
+      _lastError = 'Gagal membatalkan tagihan QRIS: $e';
+    }
+    notifyListeners();
+    return false;
+  }
+
+  // 4e. Konfirmasi manual QRIS (fallback jika API GoBiz sedang gangguan)
+  Future<QrisPaymentSession?> confirmQrisManual(String paymentCode) async {
+    _lastError = null;
+    try {
+      final res = await ApiService.post('/pos/qris/$paymentCode/confirm-manual', {});
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        return QrisPaymentSession.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+      _lastError = res?['message'] as String? ?? 'Gagal mengonfirmasi pembayaran QRIS manual.';
+    } catch (e) {
+      debugPrint('PosProvider.confirmQrisManual error: $e');
+      _lastError = 'Gagal mengonfirmasi pembayaran QRIS manual: $e';
+    }
+    notifyListeners();
+    return null;
+  }
+
+  // 4f. Simulasi pembayaran masuk QRIS (hanya saat GOBIZ_MOCK_MODE=true di non-production)
+  Future<QrisPaymentSession?> triggerMockQrisPay(String paymentCode) async {
+    _lastError = null;
+    try {
+      final res = await ApiService.post('/pos/qris/$paymentCode/mock-pay', {});
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        return QrisPaymentSession.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+      _lastError = res?['message'] as String? ?? 'Gagal mensimulasikan pembayaran QRIS.';
+    } catch (e) {
+      debugPrint('PosProvider.triggerMockQrisPay error: $e');
+      _lastError = 'Gagal mensimulasikan pembayaran QRIS: $e';
+    }
+    notifyListeners();
+    return null;
   }
 
   void setActiveUnit(int unitId, String unitNama) {

@@ -398,6 +398,199 @@ pub async fn tutup_shift(
     }
 }
 
+pub(crate) struct PreparedCheckout {
+    pub items_json: serde_json::Value,
+    pub diskon_dec: rust_decimal::Decimal,
+    pub total_cek: rust_decimal::Decimal,
+}
+
+/// Memvalidasi daftar item keranjang, harga resmi dari master produk, diskon,
+/// dan menghitung total belanja via `fn_hitung_total_belanja`.
+/// Jika `verify_stock` = true, juga memeriksa kecukupan stok tanpa memotongnya.
+pub(crate) async fn prepare_checkout_items(
+    state: &AppState,
+    owner_id: i64,
+    unit_id: i64,
+    items: &[crate::schemas::CheckoutItemRequest],
+    diskon_nominal: Option<f64>,
+    verify_stock: bool,
+) -> Result<PreparedCheckout, (StatusCode, String)> {
+    if items.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Keranjang belanja tidak boleh kosong.".to_string(),
+        ));
+    }
+
+    let mut mapped_items: Vec<serde_json::Value> = Vec::new();
+    let mut stock_requirements: std::collections::HashMap<i64, i32> =
+        std::collections::HashMap::new();
+
+    for it in items {
+        if it.jumlah <= 0 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Jumlah produk harus lebih besar dari nol.".to_string(),
+            ));
+        }
+
+        let tipe_item = it
+            .tipe
+            .clone()
+            .unwrap_or_else(|| "barang".to_string())
+            .to_lowercase();
+        if !["barang", "rental", "jasa"].contains(&tipe_item.as_str()) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Tipe item '{}' tidak valid. Pilihan: barang, rental, jasa.",
+                    tipe_item
+                ),
+            ));
+        }
+
+        let prod_id_opt = it.produk_id.filter(|&id| id > 0);
+
+        let (harga_final, nama_final) = if let Some(pid) = prod_id_opt {
+            let info_server: Option<(rust_decimal::Decimal, String, i32)> = sqlx::query_as(
+                "SELECT p.harga_jual, p.nama, i.qty
+                 FROM products p
+                 JOIN inventories i ON i.product_id = p.id
+                 WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
+            )
+            .bind(pid as i32)
+            .bind(owner_id as i32)
+            .bind(unit_id as i32)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
+
+            match info_server {
+                Some((harga_db, nama_db, stok_db)) => {
+                    if verify_stock && matches!(tipe_item.as_str(), "barang" | "rental") {
+                        let req_qty = stock_requirements.entry(pid).or_insert(0);
+                        *req_qty += it.jumlah;
+                        if stok_db < *req_qty {
+                            return Err((
+                                StatusCode::BAD_REQUEST,
+                                format!(
+                                    "Gagal: Stok untuk produk '{}' (#{}) tidak mencukupi (tersedia: {}, diminta: {}).",
+                                    nama_db, pid, stok_db, *req_qty
+                                ),
+                            ));
+                        }
+                    }
+
+                    let harga_satuan = match it.harga_satuan {
+                        Some(custom_h) if custom_h >= 0.0 => {
+                            rust_decimal::Decimal::from_f64_retain(custom_h).unwrap_or(harga_db)
+                        }
+                        Some(_) => {
+                            return Err((
+                                StatusCode::BAD_REQUEST,
+                                "Harga satuan tidak boleh negatif.".to_string(),
+                            ));
+                        }
+                        None => harga_db,
+                    };
+                    let nama_item = it.nama.clone().unwrap_or(nama_db);
+                    (harga_satuan, nama_item)
+                }
+                None => {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        format!(
+                            "Produk ID #{} tidak ditemukan pada unit usaha ini atau bukan milik bisnis Anda.",
+                            pid
+                        ),
+                    ));
+                }
+            }
+        } else {
+            let h = match it.harga_satuan {
+                Some(h) if h >= 0.0 => {
+                    rust_decimal::Decimal::from_f64_retain(h).unwrap_or_default()
+                }
+                Some(_) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "Harga satuan tidak boleh negatif.".to_string(),
+                    ));
+                }
+                None => rust_decimal::Decimal::ZERO,
+            };
+            let n = it
+                .nama
+                .clone()
+                .unwrap_or_else(|| format!("Layanan {}", tipe_item.to_uppercase()));
+            (h, n)
+        };
+
+        let diskon_item = match it.diskon {
+            Some(d) if d >= 0.0 => d,
+            Some(_) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Diskon item tidak boleh negatif.".to_string(),
+                ));
+            }
+            None => 0.0,
+        };
+
+        mapped_items.push(serde_json::json!({
+            "product_id": prod_id_opt.unwrap_or(0),
+            "nama": nama_final,
+            "tipe": tipe_item,
+            "qty": it.jumlah,
+            "harga_satuan": harga_final,
+            "diskon": diskon_item,
+            "durasi": it.durasi.unwrap_or(1),
+            "unit_durasi": it.unit_durasi.clone().unwrap_or_else(|| "jam".to_string()),
+            "catatan": it.catatan.clone().unwrap_or_default()
+        }));
+    }
+
+    let items_json = serde_json::Value::Array(mapped_items);
+
+    let diskon_val = match diskon_nominal {
+        Some(d) if d >= 0.0 => d,
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Diskon transaksi tidak boleh negatif.".to_string(),
+            ));
+        }
+        None => 0.0,
+    };
+    let diskon_dec = rust_decimal::Decimal::from_f64_retain(diskon_val).unwrap_or_default();
+
+    let total_cek: rust_decimal::Decimal =
+        sqlx::query_scalar("SELECT fn_hitung_total_belanja($1::jsonb, $2::numeric)")
+            .bind(&items_json)
+            .bind(diskon_dec)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Gagal menghitung total belanja: {}", e),
+                )
+            })?;
+
+    if total_cek <= rust_decimal::Decimal::ZERO {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Total transaksi harus lebih besar dari nol.".to_string(),
+        ));
+    }
+
+    Ok(PreparedCheckout {
+        items_json,
+        diskon_dec,
+        total_cek,
+    })
+}
+
 // 4. CHECKOUT TRANSAKSI KASIR
 // Dijalankan dengan memanggil Stored Procedure PostgreSQL: "CALL sp_proses_checkout_kasir(...)"
 // Prosedur ini otomatis memicu Trigger pemotongan stok, trigger update omzet, validasi Function stok, dan pencatatan audit.
@@ -436,181 +629,28 @@ pub async fn checkout_pos(
             .into_response();
     }
 
-    if payload.items.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse::<TransaksiModel> {
-                status: "error".to_string(),
-                message: "Keranjang belanja tidak boleh kosong.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
-    }
-
-    // Siapkan items dalam format JSONB untuk dikirim ke Stored Procedure
-    // Mendukung algoritma kasir fleksibel: Toko Retail, Rental/Penyewaan, Jasa & Servis, serta Item Bebas/Ad-hoc
-    let mut mapped_items: Vec<serde_json::Value> = Vec::new();
-    for it in &payload.items {
-        if it.jumlah <= 0 {
+    let prepared = match prepare_checkout_items(
+        &state,
+        owner_id,
+        payload.unit_id,
+        &payload.items,
+        payload.diskon_nominal,
+        false,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err((status, msg)) => {
             return (
-                StatusCode::BAD_REQUEST,
+                status,
                 Json(ApiResponse::<TransaksiModel> {
                     status: "error".to_string(),
-                    message: "Jumlah produk harus lebih besar dari nol.".to_string(),
+                    message: msg,
                     data: None,
                 }),
             )
                 .into_response();
         }
-
-        let tipe_item = it
-            .tipe
-            .clone()
-            .unwrap_or_else(|| "barang".to_string())
-            .to_lowercase();
-        if !["barang", "rental", "jasa"].contains(&tipe_item.as_str()) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ApiResponse::<TransaksiModel> {
-                    status: "error".to_string(),
-                    message: format!(
-                        "Tipe item '{}' tidak valid. Pilihan: barang, rental, jasa.",
-                        tipe_item
-                    ),
-                    data: None,
-                }),
-            )
-                .into_response();
-        }
-
-        let prod_id_opt = it.produk_id.filter(|&id| id > 0);
-
-        // Jika terdaftar sebagai produk fisik di master database
-        let (harga_final, nama_final) = if let Some(pid) = prod_id_opt {
-            let info_server: Option<(rust_decimal::Decimal, String)> = sqlx::query_as(
-                "SELECT p.harga_jual, p.nama
-                 FROM products p
-                 JOIN inventories i ON i.product_id = p.id
-                 WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
-            )
-            .bind(pid as i32)
-            .bind(owner_id as i32)
-            .bind(payload.unit_id as i32)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
-
-            match info_server {
-                Some((harga_db, nama_db)) => {
-                    // Harga kustom hanya dipakai bila valid (>= 0). Harga dari DB jadi acuan aman.
-                    let harga_satuan = match it.harga_satuan {
-                        Some(custom_h) if custom_h >= 0.0 => {
-                            rust_decimal::Decimal::from_f64_retain(custom_h).unwrap_or(harga_db)
-                        }
-                        Some(_) => {
-                            return (
-                                StatusCode::BAD_REQUEST,
-                                Json(ApiResponse::<TransaksiModel> {
-                                    status: "error".to_string(),
-                                    message: "Harga satuan tidak boleh negatif.".to_string(),
-                                    data: None,
-                                }),
-                            )
-                                .into_response();
-                        }
-                        None => harga_db,
-                    };
-                    let nama_item = it.nama.clone().unwrap_or(nama_db);
-                    (harga_satuan, nama_item)
-                }
-                None => {
-                    // Tolak produk lintas-tenant / tidak valid: jangan diam-diam
-                    // memperlakukannya sebagai item kustom (mencegah injeksi produk).
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(ApiResponse::<TransaksiModel> {
-                            status: "error".to_string(),
-                            message: format!(
-                                "Produk ID #{} tidak ditemukan pada unit usaha ini atau bukan milik bisnis Anda.",
-                                pid
-                            ),
-                            data: None,
-                        }),
-                    )
-                        .into_response();
-                }
-            }
-        } else {
-            // Item Ad-hoc / Jasa / Rental tanpa keterikatan produk inventori fisik
-            let h = match it.harga_satuan {
-                Some(h) if h >= 0.0 => {
-                    rust_decimal::Decimal::from_f64_retain(h).unwrap_or_default()
-                }
-                Some(_) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(ApiResponse::<TransaksiModel> {
-                            status: "error".to_string(),
-                            message: "Harga satuan tidak boleh negatif.".to_string(),
-                            data: None,
-                        }),
-                    )
-                        .into_response();
-                }
-                None => rust_decimal::Decimal::ZERO,
-            };
-            let n = it
-                .nama
-                .clone()
-                .unwrap_or_else(|| format!("Layanan {}", tipe_item.to_uppercase()));
-            (h, n)
-        };
-
-        let diskon_item = match it.diskon {
-            Some(d) if d >= 0.0 => d,
-            Some(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(ApiResponse::<TransaksiModel> {
-                        status: "error".to_string(),
-                        message: "Diskon item tidak boleh negatif.".to_string(),
-                        data: None,
-                    }),
-                )
-                    .into_response();
-            }
-            None => 0.0,
-        };
-
-        mapped_items.push(serde_json::json!({
-            "product_id": prod_id_opt.unwrap_or(0),
-            "nama": nama_final,
-            "tipe": tipe_item,
-            "qty": it.jumlah,
-            "harga_satuan": harga_final,
-            "diskon": diskon_item,
-            "durasi": it.durasi.unwrap_or(1),
-            "unit_durasi": it.unit_durasi.clone().unwrap_or_else(|| "jam".to_string()),
-            "catatan": it.catatan.clone().unwrap_or_default()
-        }));
-    }
-    let items_json = serde_json::Value::Array(mapped_items);
-
-    let diskon_nominal = match payload.diskon_nominal {
-        Some(d) if d >= 0.0 => d,
-        Some(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ApiResponse::<TransaksiModel> {
-                    status: "error".to_string(),
-                    message: "Diskon transaksi tidak boleh negatif.".to_string(),
-                    data: None,
-                }),
-            )
-                .into_response();
-        }
-        None => 0.0,
     };
 
     // Panggil Stored Procedure tunggal di PostgreSQL:
@@ -624,30 +664,8 @@ pub async fn checkout_pos(
         .operation_mode
         .clone()
         .unwrap_or_else(|| "fleksibel".to_string());
-    let diskon_dec = rust_decimal::Decimal::from_f64_retain(diskon_nominal).unwrap_or_default();
-
-    // Tolak checkout dengan total <= 0 (mis. diskon 100%) sebelum menyentuh data.
-    let total_cek: Option<rust_decimal::Decimal> =
-        sqlx::query_scalar("SELECT fn_hitung_total_belanja($1::jsonb, $2::numeric)")
-            .bind(&items_json)
-            .bind(diskon_dec)
-            .fetch_one(&state.db)
-            .await
-            .ok()
-            .flatten();
-    if let Some(total) = total_cek {
-        if total <= rust_decimal::Decimal::ZERO {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ApiResponse::<TransaksiModel> {
-                    status: "error".to_string(),
-                    message: "Total transaksi harus lebih besar dari nol.".to_string(),
-                    data: None,
-                }),
-            )
-                .into_response();
-        }
-    }
+    let items_json = prepared.items_json;
+    let diskon_dec = prepared.diskon_dec;
 
     let result: Result<
         (

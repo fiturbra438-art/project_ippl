@@ -52,6 +52,8 @@ services:
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
       APP_ENV: ${APP_ENV:-development}
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+      GOBIZ_ENCRYPTION_KEY: ${GOBIZ_ENCRYPTION_KEY:-}
+      GOBIZ_MOCK_MODE: ${GOBIZ_MOCK_MODE:-false}
     volumes:
       - ./sistem-multi-usaha/frontend/build/web:/app/web:ro
     ports:

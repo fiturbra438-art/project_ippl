@@ -42,6 +42,7 @@ async fn main() {
         .expect("Gagal terhubung ke database PostgreSQL!");
 
     let shared_state = Arc::new(AppState::new(pool).await);
+    core_backend::qris::spawn_qris_watcher(shared_state.clone());
 
     let cors_origin_env = raw_cors_origin.unwrap_or_else(|| {
         "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000".to_string()

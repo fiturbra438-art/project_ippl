@@ -13,7 +13,7 @@ use tokio::sync::{Barrier, OnceCell};
 static CLUSTER: OnceCell<Result<TestCluster, String>> = OnceCell::const_new();
 static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(1);
 static COMPLETED_TESTS: AtomicUsize = AtomicUsize::new(0);
-const TOTAL_SUITE_TESTS: usize = 12;
+const TOTAL_SUITE_TESTS: usize = 13;
 
 const TEST_JWT_SECRET: &str = "integration_test_jwt_secret_minimum_32_characters_safe";
 
@@ -1938,6 +1938,230 @@ async fn test_12_void_with_transaction_discount_items_sum_to_header() {
     assert_eq!(header, items_sum);
     assert_eq!(h.get_stock(unit, p1).await.0, 10);
     assert_eq!(h.get_stock(unit, p2).await.0, 10);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_13_qris_gobiz_per_unit_unique_code_and_atomic_checkout() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_13_qris_gobiz_per_unit_unique_code_and_atomic_checkout")
+            .await
+    else {
+        return;
+    };
+    std::env::set_var("GOBIZ_MOCK_MODE", "true");
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h.create_owner("Owner QRIS", "owner.qris@test.local").await;
+    let unit = h.create_unit(owner_id, "Kafe QRIS").await;
+    let prod = h
+        .create_product_with_stock(owner_id, unit, "QRS-01", "Es Kopi Susu", 8_000, 20_000, 10)
+        .await;
+    let owner_token = h.token_for("owner.qris@test.local", owner_id, "owner", owner_id);
+
+    // Buat akun kasir untuk menguji RBAC (kasir tidak boleh mengubah konfigurasi QRIS Owner)
+    let kasir_id: i32 = sqlx::query_scalar(
+        "INSERT INTO users (owner_id, nama, email, password_hash, role, aktif)
+         VALUES ($1, 'Kasir QRIS', 'kasir.qris@test.local', 'hash', 'kasir', true)
+         RETURNING id",
+    )
+    .bind(owner_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO user_units (user_id, unit_id) VALUES ($1, $2)")
+        .bind(kasir_id)
+        .bind(unit as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let kasir_token = h.token_for("kasir.qris@test.local", kasir_id as i64, "kasir", owner_id);
+
+    // String QRIS statis valid dengan CRC16-CCITT yang benar
+    let qris_body = "00020101021126610014COM.GO-JEK.WWW01189360091431234567890210G1234567890303UMI51440014ID.CO.QRIS.WWW0215ID10200123456780303UMI5204581253033605802ID5909KAFE QRIS6007JAKARTA6105123456304";
+    let static_qris = format!(
+        "{}{}",
+        qris_body,
+        core_backend::qris_emv::crc16_ccitt(qris_body.as_bytes())
+    );
+
+    // 1. Kasir ditolak saat mencoba mengubah konfigurasi QRIS unit
+    let kasir_put = h
+        .client
+        .put(format!("{}/api/usaha/{unit}/qris-config", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({
+            "qris_static_string": static_qris,
+            "gobiz_phone": "08123456789"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(kasir_put.status(), StatusCode::FORBIDDEN);
+
+    // 2. Owner menyimpan konfigurasi QRIS statis & nomor HP GoBiz
+    let owner_put = h
+        .client
+        .put(format!("{}/api/usaha/{unit}/qris-config", h.base_url))
+        .bearer_auth(&owner_token)
+        .json(&json!({
+            "qris_static_string": static_qris,
+            "gobiz_phone": "08123456789",
+            "poll_interval_secs": 6
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_put.status(), StatusCode::OK);
+    let cfg_json: Value = owner_put.json().await.unwrap();
+    assert_eq!(cfg_json["data"]["qris_configured"], true);
+
+    // 3. Owner melakukan alur login OTP GoBiz (mock mode)
+    let otp_req = h
+        .client
+        .post(format!(
+            "{}/api/usaha/{unit}/qris-config/request-otp",
+            h.base_url
+        ))
+        .bearer_auth(&owner_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(otp_req.status(), StatusCode::OK);
+
+    let otp_verify = h
+        .client
+        .post(format!(
+            "{}/api/usaha/{unit}/qris-config/verify-otp",
+            h.base_url
+        ))
+        .bearer_auth(&owner_token)
+        .json(&json!({ "otp_code": "1234" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(otp_verify.status(), StatusCode::OK);
+    let verified_json: Value = otp_verify.json().await.unwrap();
+    assert_eq!(verified_json["data"]["auth_status"], "connected");
+    assert_eq!(verified_json["data"]["gobiz_merchant_id"], "M-MOCK-001");
+
+    // 4. Kasir membuka shift
+    let buka_shift = h
+        .client
+        .post(format!("{}/api/pos/shift/buka", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({ "unit_id": unit, "modal_awal": 100000.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(buka_shift.status(), StatusCode::CREATED);
+
+    // 5. Buat 2 tagihan QRIS bersamaan dengan nominal keranjang identik (Rp 40.000)
+    let create_payload = json!({
+        "unit_id": unit,
+        "items": [{ "produk_id": prod, "jumlah": 2, "tipe": "barang" }],
+        "notes": "Meja 3"
+    });
+
+    let q1_resp = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&create_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(q1_resp.status(), StatusCode::CREATED);
+    let q1: Value = q1_resp.json().await.unwrap();
+
+    let q2_resp = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&create_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(q2_resp.status(), StatusCode::CREATED);
+    let q2: Value = q2_resp.json().await.unwrap();
+
+    let code1 = q1["data"]["payment_code"].as_str().unwrap().to_string();
+    let code2 = q2["data"]["payment_code"].as_str().unwrap().to_string();
+    let uc1 = q1["data"]["unique_code"].as_i64().unwrap();
+    let uc2 = q2["data"]["unique_code"].as_i64().unwrap();
+    assert!((1..=99).contains(&uc1));
+    assert!((1..=99).contains(&uc2));
+    assert_ne!(uc1, uc2, "kode unik untuk 2 tagihan pending dengan nominal sama harus berbeda");
+    assert!(q1["data"]["qris_payload"]
+        .as_str()
+        .unwrap()
+        .starts_with("000201010212"));
+    assert_eq!(q1["data"]["auto_verify_enabled"], true);
+
+    // Stok belum boleh berkurang sebelum dibayar!
+    assert_eq!(h.get_stock(unit, prod).await.0, 10);
+
+    // 6. Batalkan tagihan #2 -> tidak memotong stok dan tidak bisa dibayar lagi
+    let cancel2 = h
+        .client
+        .post(format!("{}/api/pos/qris/{code2}/cancel", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel2.status(), StatusCode::OK);
+
+    let pay_cancelled = h
+        .client
+        .post(format!("{}/api/pos/qris/{code2}/confirm-manual", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pay_cancelled.status(), StatusCode::CONFLICT);
+
+    // 7. Selesaikan tagihan #1 via mock-pay -> atomik potong stok + update shift non-tunai
+    let pay1 = h
+        .client
+        .post(format!("{}/api/pos/qris/{code1}/mock-pay", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pay1.status(), StatusCode::OK);
+    let paid1: Value = pay1.json().await.unwrap();
+    assert_eq!(paid1["data"]["status"], "paid");
+    let trx_id = paid1["data"]["trx_id"].as_i64().expect("trx_id wajib terisi");
+    assert_eq!(h.get_stock(unit, prod).await.0, 8);
+
+    // 8. Panggil mock-pay kedua kalinya -> idempoten (tidak membuat transaksi/potong stok ulang)
+    let pay1_again = h
+        .client
+        .post(format!("{}/api/pos/qris/{code1}/mock-pay", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pay1_again.status(), StatusCode::OK);
+    let paid1_again: Value = pay1_again.json().await.unwrap();
+    assert_eq!(paid1_again["data"]["trx_id"].as_i64(), Some(trx_id));
+    assert_eq!(h.get_stock(unit, prod).await.0, 8);
+
+    // 9. Pastikan shift kasir mencatat total non-tunai = base_amount (40.000)
+    let non_tunai: rust_decimal::Decimal = sqlx::query_scalar(
+        "SELECT total_penjualan_non_tunai FROM cashier_shifts WHERE unit_id = $1 AND status = 'open'",
+    )
+    .bind(unit as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(non_tunai, rust_decimal::Decimal::from(40_000));
 
     h.teardown().await;
 }

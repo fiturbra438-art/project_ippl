@@ -1,4 +1,6 @@
 use sqlx::PgPool;
+use std::sync::Arc;
+use tokio::sync::Notify;
 
 pub struct AppState {
     pub db: PgPool,
@@ -10,6 +12,9 @@ pub struct AppState {
     pub metrics: crate::observability::AppMetrics,
     pub metrics_bearer_token: Option<String>,
     pub is_production: bool,
+    pub gobiz_encryption_key: String,
+    pub gobiz_mock_mode: bool,
+    pub qris_watcher_notify: Arc<Notify>,
 }
 
 impl AppState {
@@ -402,6 +407,87 @@ impl AppState {
         .execute(&pool)
         .await.expect("Migrasi database gagal");
 
+        // 1h. Tabel Konfigurasi QRIS GoBiz per-Unit & Sesi Pembayaran QRIS Kasir
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS unit_gobiz_configs (
+                id SERIAL PRIMARY KEY,
+                owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                unit_id INT NOT NULL UNIQUE REFERENCES business_units(id) ON DELETE CASCADE,
+                qris_static_string TEXT,
+                gobiz_phone VARCHAR(30),
+                gobiz_merchant_id VARCHAR(80),
+                gobiz_merchant_name VARCHAR(150),
+                access_token_enc TEXT,
+                refresh_token_enc TEXT,
+                otp_token_enc TEXT,
+                otp_requested_at TIMESTAMP,
+                auth_status VARCHAR(30) NOT NULL DEFAULT 'unconfigured'
+                    CHECK (auth_status IN ('unconfigured', 'otp_pending', 'connected', 'expired')),
+                poll_interval_secs INT NOT NULL DEFAULT 6 CHECK (poll_interval_secs >= 5),
+                last_error TEXT,
+                last_polled_at TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT now(),
+                created_at TIMESTAMP NOT NULL DEFAULT now()
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memigrasikan tabel unit_gobiz_configs");
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS ix_unit_gobiz_configs_owner ON unit_gobiz_configs(owner_id)",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat index unit_gobiz_configs");
+
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS qris_payments (
+                id BIGSERIAL PRIMARY KEY,
+                payment_code VARCHAR(40) NOT NULL UNIQUE,
+                owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
+                kasir_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                base_amount NUMERIC(14,2) NOT NULL CHECK (base_amount > 0),
+                unique_code INT NOT NULL CHECK (unique_code BETWEEN 1 AND 99),
+                total_amount NUMERIC(14,2) NOT NULL CHECK (total_amount > 0),
+                qris_payload TEXT NOT NULL,
+                cart_snapshot JSONB NOT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'paid', 'expired', 'cancelled', 'failed')),
+                gobiz_tx_id VARCHAR(120) UNIQUE,
+                trx_id INT REFERENCES transactions(id) ON DELETE SET NULL,
+                confirmed_by VARCHAR(30),
+                expires_at TIMESTAMP NOT NULL,
+                paid_at TIMESTAMP,
+                created_at TIMESTAMP NOT NULL DEFAULT now()
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal memigrasikan tabel qris_payments");
+        sqlx::query("CREATE INDEX IF NOT EXISTS ix_qris_payments_owner ON qris_payments(owner_id)")
+            .execute(&pool)
+            .await
+            .expect("Gagal membuat index owner qris_payments");
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS ix_qris_payments_unit_status ON qris_payments(unit_id, status, expires_at)",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat index unit_status qris_payments");
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS ix_qris_payments_status_expires ON qris_payments(status, expires_at) WHERE status = 'pending'",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat partial index status_expires qris_payments");
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_unit_amount ON qris_payments(unit_id, total_amount) WHERE status = 'pending'",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat unique partial index qris_payments");
+
         let jwt_secret = std::env::var("JWT_SECRET")
             .expect("JWT_SECRET wajib diatur dan tidak boleh memakai secret default");
 
@@ -424,6 +510,17 @@ impl AppState {
             .map(|v| v.trim().eq_ignore_ascii_case("production"))
             .unwrap_or(false);
 
+        let gobiz_encryption_key = std::env::var("GOBIZ_ENCRYPTION_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| jwt_secret.clone());
+
+        let gobiz_mock_mode = !is_production
+            && std::env::var("GOBIZ_MOCK_MODE")
+                .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+
         Self {
             db: pool,
             jwt_secret,
@@ -434,6 +531,9 @@ impl AppState {
             metrics: crate::observability::AppMetrics::new(),
             metrics_bearer_token,
             is_production,
+            gobiz_encryption_key,
+            gobiz_mock_mode,
+            qris_watcher_notify: Arc::new(Notify::new()),
         }
     }
 }

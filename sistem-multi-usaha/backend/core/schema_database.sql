@@ -776,6 +776,62 @@ CREATE INDEX IF NOT EXISTS ix_rental_service_unit_status ON rental_service_order
 CREATE INDEX IF NOT EXISTS ix_rental_service_product_active ON rental_service_orders(product_id, status);
 
 -- ----------------------------------------------------------------------------
+-- 5b. TABEL KONFIGURASI QRIS GOBIZ PER-UNIT & SESI PEMBAYARAN QRIS KASIR
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS unit_gobiz_configs (
+    id SERIAL PRIMARY KEY,
+    owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    unit_id INT NOT NULL UNIQUE REFERENCES business_units(id) ON DELETE CASCADE,
+    qris_static_string TEXT,
+    gobiz_phone VARCHAR(30),
+    gobiz_merchant_id VARCHAR(80),
+    gobiz_merchant_name VARCHAR(150),
+    access_token_enc TEXT,
+    refresh_token_enc TEXT,
+    otp_token_enc TEXT,
+    otp_requested_at TIMESTAMP,
+    auth_status VARCHAR(30) NOT NULL DEFAULT 'unconfigured'
+        CHECK (auth_status IN ('unconfigured', 'otp_pending', 'connected', 'expired')),
+    poll_interval_secs INT NOT NULL DEFAULT 6 CHECK (poll_interval_secs >= 5),
+    last_error TEXT,
+    last_polled_at TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT now(),
+    created_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_unit_gobiz_configs_owner ON unit_gobiz_configs(owner_id);
+
+CREATE TABLE IF NOT EXISTS qris_payments (
+    id BIGSERIAL PRIMARY KEY,
+    payment_code VARCHAR(40) NOT NULL UNIQUE,
+    owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
+    kasir_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    base_amount NUMERIC(14,2) NOT NULL CHECK (base_amount > 0),
+    unique_code INT NOT NULL CHECK (unique_code BETWEEN 1 AND 99),
+    total_amount NUMERIC(14,2) NOT NULL CHECK (total_amount > 0),
+    qris_payload TEXT NOT NULL,
+    cart_snapshot JSONB NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'paid', 'expired', 'cancelled', 'failed')),
+    gobiz_tx_id VARCHAR(120) UNIQUE,
+    trx_id INT REFERENCES transactions(id) ON DELETE SET NULL,
+    confirmed_by VARCHAR(30),
+    expires_at TIMESTAMP NOT NULL,
+    paid_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_qris_payments_owner ON qris_payments(owner_id);
+CREATE INDEX IF NOT EXISTS ix_qris_payments_unit_status ON qris_payments(unit_id, status, expires_at);
+CREATE INDEX IF NOT EXISTS ix_qris_payments_status_expires
+    ON qris_payments(status, expires_at)
+    WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_unit_amount
+    ON qris_payments(unit_id, total_amount)
+    WHERE status = 'pending';
+
+-- ----------------------------------------------------------------------------
 -- 6. SEED DATA DEFAULT (DATABASE SAMPLE DATA)
 -- Hanya di-insert jika database masih kosong untuk keperluan uji coba awal
 -- ----------------------------------------------------------------------------

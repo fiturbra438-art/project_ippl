@@ -5,12 +5,15 @@ pub mod ai_gateway;
 pub mod auth;
 pub mod dashboard;
 pub mod email;
+pub mod gobiz;
 pub mod gudang;
 pub mod karyawan;
 pub mod models;
 pub mod observability;
 pub mod pos;
 pub mod produk;
+pub mod qris;
+pub mod qris_emv;
 pub mod ratelimit;
 pub mod schemas;
 pub mod state;
@@ -21,7 +24,7 @@ use axum::{
     http::{HeaderName, HeaderValue, StatusCode},
     middleware::Next,
     response::Response,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use state::AppState;
@@ -195,6 +198,22 @@ pub fn build_app(
                 .delete(usaha::delete_usaha),
         )
         .route("/api/usaha/:id/toggle-pos", patch(usaha::toggle_pos))
+        .route(
+            "/api/usaha/:unit_id/qris-config",
+            get(qris::get_unit_qris_config).put(qris::update_unit_qris_config),
+        )
+        .route(
+            "/api/usaha/:unit_id/qris-config/request-otp",
+            post(qris::request_gobiz_otp),
+        )
+        .route(
+            "/api/usaha/:unit_id/qris-config/verify-otp",
+            post(qris::verify_gobiz_otp),
+        )
+        .route(
+            "/api/usaha/:unit_id/qris-config/disconnect",
+            delete(qris::disconnect_gobiz),
+        )
         // ==================== 3. MODUL PRODUK & STOK ====================
         .route(
             "/api/produk",
@@ -214,6 +233,23 @@ pub fn build_app(
         .route("/api/pos/shift/buka", post(pos::buka_shift))
         .route("/api/pos/shift/tutup", post(pos::tutup_shift))
         .route("/api/pos/checkout", post(pos::checkout_pos))
+        .route("/api/pos/qris/create", post(qris::create_qris_payment))
+        .route(
+            "/api/pos/qris/:payment_code/status",
+            get(qris::get_qris_payment_status),
+        )
+        .route(
+            "/api/pos/qris/:payment_code/cancel",
+            post(qris::cancel_qris_payment),
+        )
+        .route(
+            "/api/pos/qris/:payment_code/confirm-manual",
+            post(qris::confirm_qris_manual),
+        )
+        .route(
+            "/api/pos/qris/:payment_code/mock-pay",
+            post(qris::mock_pay_qris),
+        )
         .route("/api/pos/orders/active", get(pos::list_active_orders))
         .route("/api/pos/rental/return", post(pos::return_rental))
         .route("/api/pos/service/status", patch(pos::update_service_status))

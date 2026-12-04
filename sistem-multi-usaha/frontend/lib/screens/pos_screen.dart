@@ -10,6 +10,7 @@ import '../providers/usaha_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_navigator.dart';
+import '../widgets/qris_payment_dialog.dart';
 import 'dashboard_screen.dart';
 import 'manager_dashboard_screen.dart';
 import 'login_screen.dart';
@@ -646,9 +647,27 @@ class _PosScreenState extends State<PosScreen> {
             width: double.infinity,
             height: 48,
             child: ElevatedButton.icon(
-              onPressed: pos.keranjang.isEmpty ? null : () => _showStrukDialog(context),
-              icon: const Icon(Icons.print_rounded, size: 20),
-              label: const Text('Proses Bayar & Cetak Struk', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: pos.keranjang.isEmpty
+                  ? null
+                  : () {
+                      if (pos.metodeBayar == MetodeBayar.qris) {
+                        _startQrisPaymentFlow(context);
+                      } else {
+                        _showStrukDialog(context);
+                      }
+                    },
+              icon: Icon(
+                pos.metodeBayar == MetodeBayar.qris
+                    ? Icons.qr_code_2_rounded
+                    : Icons.print_rounded,
+                size: 20,
+              ),
+              label: Text(
+                pos.metodeBayar == MetodeBayar.qris
+                    ? 'Buat QRIS & Bayar'
+                    : 'Proses Bayar & Cetak Struk',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
             ),
           ),
         ],
@@ -667,6 +686,65 @@ class _PosScreenState extends State<PosScreen> {
         child: _buildCartPanel(context),
       ),
     );
+  }
+
+  Future<void> _startQrisPaymentFlow(BuildContext dialogContext) async {
+    final pos = Provider.of<PosProvider>(dialogContext, listen: false);
+    final produkProv = Provider.of<ProdukProvider>(dialogContext, listen: false);
+    final messenger = ScaffoldMessenger.of(dialogContext);
+
+    // Tampilkan indikator loading singkat saat membuat QRIS dinamis
+    showDialog(
+      context: dialogContext,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    final session = await pos.createQrisPayment(pos.activeUnitId);
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    if (session == null) {
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFDC2626),
+          content: Text(pos.lastError ?? 'Gagal membuat pembayaran QRIS.'),
+        ),
+      );
+      return;
+    }
+
+    int? paidTrxId;
+    await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => QrisPaymentDialog(
+        initialSession: session,
+        unitName: pos.activeUnitNama.isNotEmpty ? pos.activeUnitNama : 'Kasir POS',
+        onPollStatus: pos.fetchQrisPaymentStatus,
+        onCancel: pos.cancelQrisPayment,
+        onConfirmManual: pos.confirmQrisManual,
+        onMockPay: session.mockMode ? pos.triggerMockQrisPay : null,
+        onPaymentCompleted: (paid) {
+          paidTrxId = paid.trxId;
+          pos.checkoutBerhasil();
+          pos.initShiftStatus(pos.activeUnitId);
+          pos.loadActiveOrders(pos.activeUnitId);
+          produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
+        },
+      ),
+    );
+
+    if (paidTrxId != null && mounted) {
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accentGreen,
+          content: Text(
+            'Pembayaran QRIS berhasil! Transaksi #$paidTrxId telah dicatat ke PostgreSQL.',
+          ),
+        ),
+      );
+    }
   }
 
   void _showStrukDialog(BuildContext context) {
