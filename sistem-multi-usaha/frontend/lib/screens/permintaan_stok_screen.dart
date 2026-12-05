@@ -161,22 +161,31 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
       );
       return;
     }
-    String selectedProduk = produkList.first.nama;
+    int selectedProdukId = produkList.first.id;
+    final messenger = ScaffoldMessenger.of(context);
+    final provider = context.read<PermintaanStokProvider>();
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Form Pengajuan Tambahan Stok', style: TextStyle(fontWeight: FontWeight.bold)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedProduk,
+              DropdownButtonFormField<int>(
+                initialValue: selectedProdukId,
                 decoration: const InputDecoration(labelText: 'Pilih Produk', border: OutlineInputBorder()),
-                items: produkList.map((p) => DropdownMenuItem(value: p.nama, child: Text(p.nama))).toList(),
-                onChanged: (val) => setState(() => selectedProduk = val!),
+                items: produkList
+                    .map((p) => DropdownMenuItem<int>(
+                          value: p.id,
+                          child: Text('${p.nama} (${p.sku})', overflow: TextOverflow.ellipsis),
+                        ))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) setDialogState(() => selectedProdukId = val);
+                },
               ),
               const SizedBox(height: 12),
               TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Jumlah Tambahan yang Diminta', border: OutlineInputBorder())),
@@ -188,14 +197,14 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
             ElevatedButton(
               onPressed: () async {
-                final provider = context.read<PermintaanStokProvider>();
+                final chosen = produkList.firstWhere((p) => p.id == selectedProdukId);
                 final success = await provider.ajukanPermintaan(
                   PermintaanStokModel(
                     id: 0,
                     unitId: unit.id,
                     namaUnit: unit.nama,
                     pemohon: '',
-                    namaProduk: selectedProduk,
+                    namaProduk: chosen.nama,
                     jumlahDiminta: int.tryParse(qtyCtrl.text) ?? 0,
                     alasan: alasanCtrl.text.trim(),
                     waktuPengajuan: DateTime.now(),
@@ -203,7 +212,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                 );
                 if (!ctx.mounted) return;
                 if (success) Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   SnackBar(
                     content: Text(
                       success
@@ -218,7 +227,10 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      qtyCtrl.dispose();
+      alasanCtrl.dispose();
+    });
   }
 
   Future<void> _updateStatus(

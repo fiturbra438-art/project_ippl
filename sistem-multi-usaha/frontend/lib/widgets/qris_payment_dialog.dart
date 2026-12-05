@@ -39,6 +39,8 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
   bool _isPolling = false;
   bool _isBusyAction = false;
   bool _completionNotified = false;
+  bool _expiredPollTriggered = false;
+  int _consecutiveFailures = 0;
   String? _statusMessage;
 
   @override
@@ -72,13 +74,29 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
       if (!mounted) return;
       if (_remainingSeconds > 0) {
         setState(() => _remainingSeconds--);
-      } else {
+      } else if (!_expiredPollTriggered) {
+        _expiredPollTriggered = true;
         _pollOnce();
       }
     });
 
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      _pollOnce();
+    _scheduleNextPoll();
+  }
+
+  void _scheduleNextPoll() {
+    _pollTimer?.cancel();
+    if (!mounted || !_session.isPending) return;
+    int delaySecs = 3;
+    if (_consecutiveFailures > 0) {
+      delaySecs = (3 * (1 << _consecutiveFailures.clamp(0, 3))).clamp(3, 15);
+    } else if (_remainingSeconds == 0) {
+      delaySecs = 5;
+    }
+    _pollTimer = Timer(Duration(seconds: delaySecs), () async {
+      await _pollOnce();
+      if (mounted && _session.isPending) {
+        _scheduleNextPoll();
+      }
     });
   }
 
@@ -93,7 +111,12 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
     _isPolling = true;
     try {
       final updated = await widget.onPollStatus(_session.paymentCode);
-      if (!mounted || updated == null) return;
+      if (!mounted) return;
+      if (updated == null) {
+        _consecutiveFailures++;
+        return;
+      }
+      _consecutiveFailures = 0;
       setState(() {
         _session = updated;
         _remainingSeconds = updated.remainingSeconds.clamp(0, 3600);
@@ -104,6 +127,8 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
           _notifyPaidOnce(updated);
         }
       }
+    } catch (_) {
+      _consecutiveFailures++;
     } finally {
       _isPolling = false;
     }
@@ -227,7 +252,11 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                         ? 'Pembayaran QRIS Diterima'
                         : _session.isExpired
                             ? 'Tagihan QRIS Kedaluwarsa'
-                            : 'Scan QRIS untuk Membayar',
+                            : _session.isCancelled
+                                ? 'Tagihan QRIS Dibatalkan'
+                                : _session.isFailed
+                                    ? 'Pembayaran QRIS Gagal'
+                                    : 'Scan QRIS untuk Membayar',
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   Text(
@@ -297,7 +326,7 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                       ],
                     ),
                   ),
-                ] else if (_session.isExpired) ...[
+                ] else if (_session.isExpired || _session.isCancelled || _session.isFailed) ...[
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(20),
@@ -306,22 +335,38 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Column(
-                      children: const [
-                        Icon(Icons.timer_off_rounded, size: 48, color: Color(0xFFDC2626)),
-                        SizedBox(height: 8),
+                      children: [
+                        Icon(
+                          _session.isExpired
+                              ? Icons.timer_off_rounded
+                              : _session.isCancelled
+                                  ? Icons.cancel_outlined
+                                  : Icons.error_outline_rounded,
+                          size: 48,
+                          color: const Color(0xFFDC2626),
+                        ),
+                        const SizedBox(height: 8),
                         Text(
-                          'Waktu Pembayaran Habis',
-                          style: TextStyle(
+                          _session.isExpired
+                              ? 'Waktu Pembayaran Habis'
+                              : _session.isCancelled
+                                  ? 'Tagihan QRIS Dibatalkan'
+                                  : 'Finalisasi Pembayaran Gagal',
+                          style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
                             color: Color(0xFFDC2626),
                           ),
                         ),
-                        SizedBox(height: 4),
+                        const SizedBox(height: 4),
                         Text(
-                          'Stok produk tidak berkurang. Silakan tutup dialog ini dan buat QRIS baru jika pelanggan ingin melanjutkan.',
+                          _session.isExpired
+                              ? 'Stok produk tidak berkurang. Silakan tutup dialog ini dan buat QRIS baru jika pelanggan ingin melanjutkan.'
+                              : _session.isCancelled
+                                  ? 'Sesi tagihan QRIS telah dibatalkan. Silakan tutup dialog ini dan buat tagihan baru bila diperlukan.'
+                                  : 'Pembayaran tidak dapat diselesaikan secara otomatis. Silakan periksa status transaksi atau buat tagihan baru.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                         ),
                       ],
                     ),
@@ -410,33 +455,42 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                   ),
                   child: Column(
                     children: [
+                      if (_session.uniqueCode > 0) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Total Belanja', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            Text(_currency.format(_session.baseAmount), style: const TextStyle(fontSize: 12)),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Kode Unik QRIS', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            Text(
+                              '+Rp ${_session.uniqueCode}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.primaryBlue,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 14),
+                      ],
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Total Belanja', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                          Text(_currency.format(_session.baseAmount), style: const TextStyle(fontSize: 12)),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Kode Unik QRIS', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                          Text(
-                            '+Rp ${_session.uniqueCode}',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: AppTheme.primaryBlue,
+                          Expanded(
+                            child: Text(
+                              _session.uniqueCode > 0 ? 'Total Bayar QRIS' : 'Nominal Tagihan QRIS',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                             ),
                           ),
-                        ],
-                      ),
-                      const Divider(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Total Bayar QRIS', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          const SizedBox(width: 8),
                           Text(
                             _currency.format(_session.totalAmount),
                             style: const TextStyle(
@@ -470,7 +524,7 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                   label: const Text('Selesai & Tutup'),
                 ),
               ]
-            : _session.isExpired
+            : (_session.isExpired || _session.isCancelled || _session.isFailed)
                 ? [
                     ElevatedButton(
                       onPressed: () => Navigator.pop(context, false),

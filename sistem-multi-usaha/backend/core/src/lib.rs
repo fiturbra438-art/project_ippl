@@ -83,11 +83,49 @@ pub fn validate_startup_config(
     Ok(())
 }
 
+pub fn validate_gobiz_encryption_key(
+    app_env: Option<&str>,
+    jwt_secret: &str,
+    gobiz_key: Option<&str>,
+) -> Result<(), String> {
+    let is_prod = app_env
+        .map(|v| v.trim().eq_ignore_ascii_case("production"))
+        .unwrap_or(false);
+    if !is_prod {
+        return Ok(());
+    }
+    let key = gobiz_key.map(str::trim).unwrap_or("");
+    if key.chars().count() < 32 {
+        return Err(
+            "Startup ditolak (APP_ENV=production): GOBIZ_ENCRYPTION_KEY wajib minimal 32 karakter."
+                .to_string(),
+        );
+    }
+    if key == jwt_secret.trim() {
+        return Err(
+            "Startup ditolak (APP_ENV=production): GOBIZ_ENCRYPTION_KEY tidak boleh sama dengan JWT_SECRET."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub async fn security_headers_middleware(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let path = request.uri().path().to_string();
+    let is_web_entrypoint = matches!(
+        path.as_str(),
+        "/" | "/index.html"
+            | "/flutter_bootstrap.js"
+            | "/flutter_service_worker.js"
+            | "/main.dart.js"
+            | "/version.json"
+            | "/manifest.json"
+    );
+
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -108,6 +146,16 @@ pub async fn security_headers_middleware(
             "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
         ),
     );
+    if is_web_entrypoint {
+        headers.insert(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
+        headers.insert(
+            HeaderName::from_static("pragma"),
+            HeaderValue::from_static("no-cache"),
+        );
+    }
     if state.is_production {
         headers.insert(
             HeaderName::from_static("strict-transport-security"),
@@ -171,6 +219,12 @@ pub fn build_app(
     let index_file = format!("{}/index.html", web_dir);
     let serve_dir = ServeDir::new(web_dir).fallback(ServeFile::new(&index_file));
 
+    let max_body_bytes = std::env::var("MAX_REQUEST_BODY_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1024)
+        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
+
     Router::new()
         .route("/health", get(|| async { "Rust Core Backend OK" }))
         .route("/ready", get(readiness))
@@ -203,12 +257,20 @@ pub fn build_app(
             get(qris::get_unit_qris_config).put(qris::update_unit_qris_config),
         )
         .route(
+            "/api/usaha/:unit_id/qris-config/upload-image",
+            post(qris::upload_unit_qris_image),
+        )
+        .route(
             "/api/usaha/:unit_id/qris-config/request-otp",
             post(qris::request_gobiz_otp),
         )
         .route(
             "/api/usaha/:unit_id/qris-config/verify-otp",
             post(qris::verify_gobiz_otp),
+        )
+        .route(
+            "/api/usaha/:unit_id/qris-config/login-email",
+            post(qris::login_gobiz_email),
         )
         .route(
             "/api/usaha/:unit_id/qris-config/disconnect",
@@ -318,7 +380,7 @@ pub fn build_app(
         .route("/api/ai/what-if", post(ai::what_if))
         // Fallback Web UI Flutter
         .fallback_service(serve_dir)
-        .layer(DefaultBodyLimit::max(DEFAULT_MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(axum::middleware::from_fn_with_state(
             shared_state.clone(),
             ai_gateway::forward_ai_request,
@@ -337,7 +399,22 @@ pub fn build_app(
 
 #[cfg(test)]
 mod hardening_tests {
-    use super::validate_startup_config;
+    use super::{validate_gobiz_encryption_key, validate_startup_config};
+
+    #[test]
+    fn rejects_weak_or_reused_gobiz_encryption_key_in_production() {
+        let jwt = "super_strong_jwt_secret_key_for_prod_123456";
+        assert!(validate_gobiz_encryption_key(Some("production"), jwt, None).is_err());
+        assert!(validate_gobiz_encryption_key(Some("production"), jwt, Some("pendek")).is_err());
+        assert!(validate_gobiz_encryption_key(Some("production"), jwt, Some(jwt)).is_err());
+        assert!(validate_gobiz_encryption_key(
+            Some("production"),
+            jwt,
+            Some("separate_gobiz_aes_key_minimum_32_characters_ok")
+        )
+        .is_ok());
+        assert!(validate_gobiz_encryption_key(Some("development"), jwt, None).is_ok());
+    }
 
     #[test]
     fn rejects_weak_jwt_or_wildcard_cors_in_production() {

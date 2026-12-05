@@ -139,45 +139,72 @@ fn extract_gobiz_error(val: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Menjalankan POST JSON via `curl -4` secara non-blocking (sesuai pola `kavionn/gobiz-payment/gobiz.js`
-/// untuk kompatibilitas endpoint GoID yang sensitif terhadap IPv6/TLS fingerprint).
+/// Menjalankan POST JSON via `curl -4` secara non-blocking.
+/// Header & body sensitif dikirim melalui stdin (`--config -`) agar tidak terlihat di `/proc/<pid>/cmdline`.
 async fn curl_post_json(
     url: &str,
     headers: &[(&str, String)],
     body: &Value,
 ) -> Result<(u16, Value), GoBizError> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     let body_str = serde_json::to_string(body)
         .map_err(|e| GoBizError::Upstream(format!("Gagal serialisasi JSON: {}", e)))?;
 
-    let mut cmd = Command::new("curl");
-    cmd.arg("-4")
+    let escape_curl_cfg = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\r', '\n'], " ")
+    };
+
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg(url)));
+    for (k, v) in headers {
+        cfg.push_str(&format!(
+            "header = \"{}: {}\"\n",
+            escape_curl_cfg(k),
+            escape_curl_cfg(v)
+        ));
+    }
+    cfg.push_str(&format!("data-raw = \"{}\"\n", escape_curl_cfg(&body_str)));
+
+    let mut child = Command::new("curl")
+        .arg("-4")
         .arg("-sS")
         .arg("--max-time")
         .arg("20")
         .arg("-X")
         .arg("POST")
-        .arg(url)
+        .arg("-K")
+        .arg("-")
         .arg("-w")
-        .arg("\n%{http_code}");
+        .arg("\n%{http_code}")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            tracing::error!("Gagal menjalankan proses curl GoBiz: {}", e);
+            GoBizError::Upstream("Layanan autentikasi GoBiz sementara tidak tersedia.".to_string())
+        })?;
 
-    for (k, v) in headers {
-        cmd.arg("-H").arg(format!("{}: {}", k, v));
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg.as_bytes()).await;
+        let _ = stdin.shutdown().await;
     }
-    cmd.arg("--data-raw").arg(body_str);
 
-    let output = cmd.output().await.map_err(|e| {
-        GoBizError::Upstream(format!(
-            "Gagal menjalankan curl untuk autentikasi GoBiz (pastikan curl terpasang): {}",
-            e
-        ))
+    let output = child.wait_with_output().await.map_err(|e| {
+        tracing::error!("Gagal menunggu respons curl GoBiz: {}", e);
+        GoBizError::Upstream("Layanan autentikasi GoBiz sementara tidak tersedia.".to_string())
     })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(GoBizError::Upstream(format!(
-            "Permintaan ke GoBiz gagal: {}",
-            stderr.trim()
-        )));
+        tracing::warn!("Permintaan curl GoBiz gagal (stderr): {}", stderr.trim());
+        return Err(GoBizError::Upstream(
+            "Gagal terhubung ke layanan GoBiz. Silakan coba lagi.".to_string(),
+        ));
     }
 
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -232,11 +259,24 @@ pub async fn request_otp(
         .or_else(|| data_node.get("token"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let channel_hint = data_node
+        .get("otp_type")
+        .or_else(|| data_node.get("channel"))
+        .or_else(|| data_node.get("delivery_method"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    Ok(OtpRequestResult {
-        otp_token,
-        message: "Kode OTP SMS telah dikirim ke nomor HP GoBiz Anda.".to_string(),
-    })
+    let message = match channel_hint {
+        Some(ch) => format!(
+            "Kode OTP telah dikirim oleh GoBiz melalui {} (cek SMS / WhatsApp / Email terdaftar).",
+            ch.to_uppercase()
+        ),
+        None => "Kode OTP telah dikirim oleh GoBiz. Cek SMS, WhatsApp (Gojek/GoBiz), atau Email terdaftar."
+            .to_string(),
+    };
+
+    Ok(OtpRequestResult { otp_token, message })
 }
 
 /// Step 2 login OTP: menukar kode OTP SMS menjadi access_token & refresh_token GoBiz.
@@ -299,6 +339,124 @@ pub async fn verify_otp(
     if status >= 400 {
         return Err(GoBizError::Upstream(format!(
             "Verifikasi OTP ditolak GoBiz (HTTP {})",
+            status
+        )));
+    }
+
+    let access_token = token_data
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            GoBizError::Upstream("Respons GoBiz tidak menyertakan access_token.".to_string())
+        })?
+        .to_string();
+
+    let refresh_token = token_data
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let expires_in = token_data.get("expires_in").and_then(|v| v.as_i64());
+
+    Ok(GoBizTokenSet {
+        access_token,
+        refresh_token,
+        expires_in,
+    })
+}
+
+/// Login GoBiz menggunakan Email & Password (jalur portal.gofoodmerchant.co.id).
+/// Password tidak pernah dicatat di log maupun disimpan di database.
+pub async fn login_with_email(
+    email: &str,
+    password: &str,
+    mock_mode: bool,
+) -> Result<GoBizTokenSet, GoBizError> {
+    let trimmed_email = email.trim().to_lowercase();
+    if trimmed_email.is_empty()
+        || trimmed_email.len() > 150
+        || !trimmed_email.contains('@')
+        || !trimmed_email.contains('.')
+    {
+        return Err(GoBizError::InvalidInput(
+            "Format email GoBiz tidak valid.".to_string(),
+        ));
+    }
+    if password.is_empty() {
+        return Err(GoBizError::InvalidInput(
+            "Password GoBiz wajib diisi.".to_string(),
+        ));
+    }
+
+    if mock_mode {
+        return Ok(GoBizTokenSet {
+            access_token: format!("mock-email-access-token-{}", trimmed_email),
+            refresh_token: Some(format!("mock-email-refresh-token-{}", trimmed_email)),
+            expires_in: Some(86400),
+        });
+    }
+
+    let unique_id = generate_uuid_v4();
+    let headers = auth_headers(&unique_id, None);
+
+    // Step 1: Inisiasi login email ke GoID
+    let req_payload = json!({
+        "email": trimmed_email,
+        "login_type": "password",
+        "client_id": CLIENT_ID
+    });
+    let (req_status, req_data) =
+        curl_post_json(&format!("{}/goid/login/request", BASE_URL), &headers, &req_payload).await?;
+
+    if let Some(err_msg) = extract_gobiz_error(&req_data) {
+        return Err(if req_status == 401 || req_status == 403 {
+            GoBizError::Unauthorized(format!("Login email GoBiz ditolak: {}", err_msg))
+        } else {
+            GoBizError::Upstream(format!("Permintaan login GoBiz gagal: {}", err_msg))
+        });
+    }
+    if req_status == 401 || req_status == 403 {
+        return Err(GoBizError::Unauthorized(
+            "Email tidak terdaftar atau tidak diizinkan login ke GoBiz.".to_string(),
+        ));
+    }
+    if req_status >= 400 {
+        return Err(GoBizError::Upstream(format!(
+            "Permintaan login GoBiz ditolak (HTTP {})",
+            req_status
+        )));
+    }
+
+    // Step 2: Tukar email + password menjadi access_token & refresh_token
+    let token_payload = json!({
+        "client_id": CLIENT_ID,
+        "grant_type": "password",
+        "data": {
+            "email": trimmed_email,
+            "password": password,
+            "user_type": "merchant"
+        }
+    });
+    let (status, token_data) =
+        curl_post_json(&format!("{}/goid/token", BASE_URL), &headers, &token_payload).await?;
+
+    if let Some(err_msg) = extract_gobiz_error(&token_data) {
+        return Err(if status == 400 || status == 401 || status == 403 {
+            GoBizError::Unauthorized(format!("Login GoBiz gagal: {}", err_msg))
+        } else {
+            GoBizError::Upstream(format!("Login GoBiz gagal: {}", err_msg))
+        });
+    }
+    if status == 401 || status == 403 {
+        return Err(GoBizError::Unauthorized(
+            "Email atau password GoBiz salah.".to_string(),
+        ));
+    }
+    if status >= 400 {
+        return Err(GoBizError::Upstream(format!(
+            "Login GoBiz ditolak (HTTP {})",
             status
         )));
     }

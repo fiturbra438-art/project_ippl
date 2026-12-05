@@ -20,6 +20,7 @@ CORS_ORIGIN = os.getenv(
 )
 
 PORT = int(os.getenv("PORT", "8001"))
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 AI_CHAT_MODE = os.getenv("AI_CHAT_MODE", "auto")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")

@@ -284,20 +284,62 @@ pub async fn create_produk(
             .into_response();
     }
 
+    let harga_beli_dec = match crate::pos::parse_non_negative_decimal(payload.harga_beli, "Harga beli") {
+        Ok(d) => d,
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<ProdukModel> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+    let harga_jual_dec = match crate::pos::parse_non_negative_decimal(payload.harga_jual, "Harga jual") {
+        Ok(d) => d,
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<ProdukModel> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
     let min_stock = payload.min_stok.unwrap_or(5);
+    if min_stock < 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<ProdukModel> {
+                status: "error".to_string(),
+                message: "Stok minimum tidak boleh negatif.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
 
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi create_produk: {}", e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai transaksi: {}", e),
+                    message: "Gagal memulai penyimpanan produk.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
     let prod_row: Result<(i32,), sqlx::Error> = sqlx::query_as(
@@ -308,10 +350,10 @@ pub async fn create_produk(
     .bind(owner_id as i32)
     .bind(&payload.sku)
     .bind(&payload.nama)
-    .bind(rust_decimal::Decimal::from_f64_retain(payload.harga_beli).unwrap_or_default())
-    .bind(rust_decimal::Decimal::from_f64_retain(payload.harga_jual).unwrap_or_default())
-.fetch_one(&mut *tx)
-        .await;
+    .bind(harga_beli_dec)
+    .bind(harga_jual_dec)
+    .fetch_one(&mut *tx)
+    .await;
 
     let prod_id = match prod_row {
         Ok(r) => r.0,
@@ -780,19 +822,34 @@ pub async fn update_produk(
         }
     }
     if let Some(value) = payload.harga_beli {
+        let dec = match crate::pos::parse_non_negative_decimal(value, "Harga beli") {
+            Ok(d) => d,
+            Err((status, msg)) => {
+                return (
+                    status,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: msg,
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+        };
         let result =
             sqlx::query("UPDATE products SET harga_beli = $1 WHERE id = $2 AND owner_id = $3")
-                .bind(rust_decimal::Decimal::from_f64_retain(value).unwrap_or_default())
+                .bind(dec)
                 .bind(id as i32)
                 .bind(claims.owner_id as i32)
                 .execute(&mut *tx)
                 .await;
         if let Err(error) = result {
+            tracing::error!("Gagal memperbarui harga beli produk #{}: {}", id, error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui harga beli: {error}"),
+                    message: "Gagal memperbarui harga beli produk.".to_string(),
                     data: None,
                 }),
             )
@@ -800,19 +857,34 @@ pub async fn update_produk(
         }
     }
     if let Some(value) = payload.harga_jual {
+        let dec = match crate::pos::parse_non_negative_decimal(value, "Harga jual") {
+            Ok(d) => d,
+            Err((status, msg)) => {
+                return (
+                    status,
+                    Json(ApiResponse::<ProdukModel> {
+                        status: "error".to_string(),
+                        message: msg,
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+        };
         let result =
             sqlx::query("UPDATE products SET harga_jual = $1 WHERE id = $2 AND owner_id = $3")
-                .bind(rust_decimal::Decimal::from_f64_retain(value).unwrap_or_default())
+                .bind(dec)
                 .bind(id as i32)
                 .bind(claims.owner_id as i32)
                 .execute(&mut *tx)
                 .await;
         if let Err(error) = result {
+            tracing::error!("Gagal memperbarui harga jual produk #{}: {}", id, error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui harga jual: {error}"),
+                    message: "Gagal memperbarui harga jual produk.".to_string(),
                     data: None,
                 }),
             )
@@ -963,7 +1035,7 @@ pub async fn adjust_stok(
     }
 }
 
-// 7. HAPUS PRODUK
+// 7. HAPUS PRODUK (Transaksional, cek akses unit Manager & reserved_qty aktif)
 pub async fn delete_produk(
     State(state): State<Arc<AppState>>,
     claims: Claims,
@@ -980,31 +1052,158 @@ pub async fn delete_produk(
         )
             .into_response();
     }
-    let _ = sqlx::query("DELETE FROM inventories WHERE product_id = $1 AND unit_id IN (SELECT id FROM business_units WHERE owner_id = $2)").bind(id as i32).bind(claims.owner_id as i32).execute(&state.db).await;
+
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi hapus produk #{}: {}", id, e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal memproses penghapusan produk.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    // Kunci seluruh baris inventori produk ini terlebih dahulu untuk mencegah race condition transfer/checkout
+    let inv_rows: Vec<(i32, i32)> = match sqlx::query_as(
+        "SELECT i.unit_id, i.reserved_qty
+         FROM inventories i
+         JOIN business_units bu ON bu.id = i.unit_id
+         WHERE i.product_id = $1 AND bu.owner_id = $2
+         ORDER BY i.id ASC
+         FOR UPDATE OF i",
+    )
+    .bind(id as i32)
+    .bind(claims.owner_id as i32)
+    .fetch_all(&mut *tx)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengunci inventori produk #{}: {}", id, e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal memeriksa inventori produk.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    if claims.role == "manager" {
+        for (unit_id, _) in &inv_rows {
+            if let Err(err) = crate::auth::ensure_unit_access_with_executor(
+                &mut *tx,
+                &state.metrics,
+                &claims,
+                *unit_id as i64,
+            )
+            .await
+            {
+                return err;
+            }
+        }
+    }
+
+    if inv_rows.iter().any(|(_, reserved)| *reserved > 0) {
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<()> {
+                status: "error".to_string(),
+                message: "Produk tidak dapat dihapus karena masih memiliki stok yang direservasi transfer aktif."
+                    .to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    if let Err(e) = sqlx::query(
+        "DELETE FROM inventories
+         WHERE product_id = $1
+           AND unit_id IN (SELECT id FROM business_units WHERE owner_id = $2)",
+    )
+    .bind(id as i32)
+    .bind(claims.owner_id as i32)
+    .execute(&mut *tx)
+    .await
+    {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal menghapus inventori produk #{}: {}", id, e);
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<()> {
+                status: "error".to_string(),
+                message: "Produk tidak dapat dihapus karena masih terhubung dengan data stok."
+                    .to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
     let res = sqlx::query("DELETE FROM products WHERE id = $1 AND owner_id = $2")
         .bind(id as i32)
         .bind(claims.owner_id as i32)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await;
 
     match res {
-        Ok(_) => (
-            StatusCode::OK,
-            Json(ApiResponse::<()> {
-                status: "success".to_string(),
-                message: format!("Produk #{} berhasil dihapus dari database PostgreSQL.", id),
-                data: None,
-            }),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
+        Ok(r) if r.rows_affected() == 0 => (
+            StatusCode::NOT_FOUND,
             Json(ApiResponse::<()> {
                 status: "error".to_string(),
-                message: format!("Gagal menghapus produk: {}", e),
+                message: "Produk tidak ditemukan atau bukan milik bisnis Anda.".to_string(),
                 data: None,
             }),
         )
             .into_response(),
+        Ok(_) => match tx.commit().await {
+            Ok(_) => (
+                StatusCode::OK,
+                Json(ApiResponse::<()> {
+                    status: "success".to_string(),
+                    message: format!("Produk #{} berhasil dihapus dari database PostgreSQL.", id),
+                    data: None,
+                }),
+            )
+                .into_response(),
+            Err(e) => {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal commit hapus produk #{}: {}", id, e);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<()> {
+                        status: "error".to_string(),
+                        message: "Gagal menyelesaikan penghapusan produk.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response()
+            }
+        },
+        Err(e) => {
+            tracing::warn!("Gagal menghapus produk #{}: {}", id, e);
+            (
+                StatusCode::CONFLICT,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Produk tidak dapat dihapus karena masih direferensikan oleh transaksi."
+                        .to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }

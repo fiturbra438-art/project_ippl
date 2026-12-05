@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 
 def _rupiah(value: float) -> str:
@@ -12,14 +15,17 @@ def _rupiah(value: float) -> str:
 
 def _resolved_keys(db: Session, owner_id: int) -> set[str]:
     try:
-        rows = db.execute(
-            text(
-                "SELECT anomaly_key FROM ai_anomaly_resolutions WHERE owner_id = :owner_id"
-            ),
-            {"owner_id": owner_id},
-        ).scalars().all()
+        # Gunakan savepoint agar kegagalan query tidak meracuni transaksi utama SQLAlchemy
+        with db.begin_nested():
+            rows = db.execute(
+                text(
+                    "SELECT anomaly_key FROM ai_anomaly_resolutions WHERE owner_id = :owner_id"
+                ),
+                {"owner_id": owner_id},
+            ).scalars().all()
         return {str(k) for k in rows}
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gagal memuat ai_anomaly_resolutions untuk owner_id=%s: %s", owner_id, exc)
         return set()
 
 

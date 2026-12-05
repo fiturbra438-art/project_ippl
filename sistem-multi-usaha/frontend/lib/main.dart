@@ -32,25 +32,31 @@ import 'theme/app_theme.dart';
 
 void main() {
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(
-            create: (_) => AuthProvider()..restoreSession()),
-        ChangeNotifierProvider(create: (_) => DashboardProvider()),
-        ChangeNotifierProvider(create: (_) => UsahaProvider()),
-        ChangeNotifierProvider(create: (_) => TransaksiProvider()),
-        ChangeNotifierProvider(create: (_) => PortofolioProvider()),
-        ChangeNotifierProvider(create: (_) => ForecastProvider()),
-        ChangeNotifierProvider(create: (_) => ProdukProvider()),
-        ChangeNotifierProvider(create: (_) => LaporanProvider()),
-        ChangeNotifierProvider(create: (_) => ChatAiProvider()),
-        ChangeNotifierProvider(create: (_) => PosProvider()),
-        ChangeNotifierProvider(create: (_) => GudangProvider()),
-        ChangeNotifierProvider(create: (_) => PermintaanStokProvider()),
-        ChangeNotifierProvider(create: (_) => AiSuiteProvider()),
-        ChangeNotifierProvider(create: (_) => NotifikasiProvider()),
-      ],
-      child: const MultiUsahaApp(),
+    ChangeNotifierProvider(
+      create: (_) => AuthProvider()..restoreSession(),
+      child: Consumer<AuthProvider>(
+        builder: (context, auth, _) => KeyedSubtree(
+          key: ValueKey<int>(auth.sessionEpoch),
+          child: MultiProvider(
+            providers: [
+              ChangeNotifierProvider(create: (_) => DashboardProvider()),
+              ChangeNotifierProvider(create: (_) => UsahaProvider()),
+              ChangeNotifierProvider(create: (_) => TransaksiProvider()),
+              ChangeNotifierProvider(create: (_) => PortofolioProvider()),
+              ChangeNotifierProvider(create: (_) => ForecastProvider()),
+              ChangeNotifierProvider(create: (_) => ProdukProvider()),
+              ChangeNotifierProvider(create: (_) => LaporanProvider()),
+              ChangeNotifierProvider(create: (_) => ChatAiProvider()),
+              ChangeNotifierProvider(create: (_) => PosProvider()),
+              ChangeNotifierProvider(create: (_) => GudangProvider()),
+              ChangeNotifierProvider(create: (_) => PermintaanStokProvider()),
+              ChangeNotifierProvider(create: (_) => AiSuiteProvider()),
+              ChangeNotifierProvider(create: (_) => NotifikasiProvider()),
+            ],
+            child: const MultiUsahaApp(),
+          ),
+        ),
+      ),
     ),
   );
 }

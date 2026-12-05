@@ -29,16 +29,59 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final auth = Provider.of<AuthProvider>(context, listen: false);
-      final unitId = auth.selectedUnitId;
-      context.read<GudangProvider>().fetchTransferFromApi(unitId: unitId);
-      context.read<GudangProvider>().fetchOpnameFromApi(unitId: unitId);
-    });
+    _tabController.addListener(_handleTabChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initGudangData());
+  }
+
+  void _handleTabChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _initGudangData() async {
+    if (!mounted) return;
+    final auth = context.read<AuthProvider>();
+    final usahaProv = context.read<UsahaProvider>();
+    await usahaProv.fetchUsahaFromApi();
+    if (!mounted) return;
+
+    final user = auth.currentUser;
+    final isOwnerOrAuditor =
+        user?.role == UserRole.owner || user?.role == UserRole.auditor;
+    final unitAkses = user?.unitAksesIds ?? const <int>[];
+    final accessible = usahaProv.getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor);
+
+    int? activeUnitId = auth.selectedUnitId;
+    if (activeUnitId == null ||
+        (accessible.isNotEmpty && !accessible.any((u) => u.id == activeUnitId))) {
+      if (accessible.isNotEmpty) {
+        activeUnitId = accessible.first.id;
+      } else if (unitAkses.isNotEmpty) {
+        activeUnitId = unitAkses.first;
+      }
+      if (activeUnitId != null && auth.selectedUnitId != activeUnitId) {
+        auth.setSelectedUnit(activeUnitId);
+      }
+    }
+
+    await _loadUnitData(activeUnitId);
+  }
+
+  Future<void> _loadUnitData(int? unitId) async {
+    if (!mounted) return;
+    final produkProv = context.read<ProdukProvider>();
+    final gudangProv = context.read<GudangProvider>();
+    await Future.wait([
+      produkProv.fetchProdukFromApi(unitId: unitId),
+      gudangProv.fetchTransferFromApi(unitId: unitId),
+      gudangProv.fetchOpnameFromApi(unitId: unitId),
+    ]);
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_handleTabChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -47,7 +90,19 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
   Widget build(BuildContext context) {
     final isMobile = ResponsiveLayout.isMobile(context);
     final auth = context.watch<AuthProvider>();
-    final isAdminGudang = auth.currentUser?.role == UserRole.adminGudang;
+    final usahaProv = context.watch<UsahaProvider>();
+    final user = auth.currentUser;
+    final isAdminGudang = user?.role == UserRole.adminGudang;
+    final isOwnerOrAuditor =
+        user?.role == UserRole.owner || user?.role == UserRole.auditor;
+    final accessibleUnits = usahaProv.getDaftarUsahaForUser(
+      user?.unitAksesIds ?? const <int>[],
+      isOwnerOrAuditor,
+    );
+    final dropdownValue =
+        accessibleUnits.any((u) => u.id == auth.selectedUnitId)
+            ? auth.selectedUnitId
+            : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -65,7 +120,54 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
                   }
                 },
               ),
-        title: Text(isAdminGudang ? 'Portal Gudang & Logistik' : 'Gudang, Transfer & Stok Opname', style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                isAdminGudang ? 'Portal Gudang & Logistik' : 'Gudang, Transfer & Stok Opname',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
+              ),
+            ),
+            if (accessibleUnits.isNotEmpty) ...[
+              const SizedBox(width: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppTheme.lightBlueBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.secondaryBlue.withAlpha(50)),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    value: dropdownValue,
+                    hint: const Text('Pilih Unit', style: TextStyle(fontSize: 12, color: AppTheme.primaryBlue)),
+                    isDense: true,
+                    items: accessibleUnits
+                        .map((u) => DropdownMenuItem<int>(
+                              value: u.id,
+                              child: Text(
+                                u.nama,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppTheme.primaryBlue,
+                                ),
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        auth.setSelectedUnit(val);
+                        _loadUnitData(val);
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
           TextButton.icon(
             onPressed: () => _showImportDialog(context),
@@ -579,22 +681,40 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
   }
 
   void _showKirimTransferDialog(BuildContext context) {
-    final qtyCtrl = TextEditingController();
+    final messenger = ScaffoldMessenger.of(context);
+    final gudangProv = context.read<GudangProvider>();
     final unitId = context.read<AuthProvider>().selectedUnitId;
-    if (unitId == null) return;
+    if (unitId == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Pilih unit usaha terlebih dahulu sebelum mengirim transfer stok.')),
+      );
+      return;
+    }
     final produkList = context.read<ProdukProvider>().daftarProduk
         .where((product) => product.unitId == unitId)
         .toList();
     final unitList = context.read<UsahaProvider>().daftarUsaha;
     final tujuanList = unitList.where((u) => u.id != unitId).toList();
-    if (produkList.isEmpty || tujuanList.isEmpty) return;
+    if (produkList.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Belum ada produk pada unit ini untuk ditransfer.')),
+      );
+      return;
+    }
+    if (tujuanList.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Diperlukan minimal 2 unit usaha untuk melakukan transfer stok.')),
+      );
+      return;
+    }
+    final qtyCtrl = TextEditingController();
     int selectedProduk = produkList.first.id;
     int selectedTujuan = tujuanList.first.id;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Kirim Transfer Stok Antar-Unit', style: TextStyle(fontWeight: FontWeight.bold)),
           content: Column(
@@ -604,14 +724,14 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
                 value: selectedProduk,
                 decoration: const InputDecoration(labelText: 'Pilih Produk', border: OutlineInputBorder()),
                 items: produkList.map((p) => DropdownMenuItem(value: p.id, child: Text(p.nama))).toList(),
-                onChanged: (val) => setState(() => selectedProduk = val!),
+                onChanged: (val) => setDialogState(() => selectedProduk = val!),
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
                 value: selectedTujuan,
                 decoration: const InputDecoration(labelText: 'Unit Tujuan', border: OutlineInputBorder()),
                 items: tujuanList.map((u) => DropdownMenuItem(value: u.id, child: Text(u.nama))).toList(),
-                onChanged: (val) => setState(() => selectedTujuan = val!),
+                onChanged: (val) => setDialogState(() => selectedTujuan = val!),
               ),
               const SizedBox(height: 12),
               TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Jumlah Unit Dikirim', border: OutlineInputBorder())),
@@ -621,33 +741,46 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
             ElevatedButton(
               onPressed: () async {
-                final ok = await context.read<GudangProvider>().kirimTransferStok(TransferStokModel(
+                final ok = await gudangProv.kirimTransferStok(TransferStokModel(
                   id: 0, unitAsalId: unitId, namaUnitAsal: '', unitTujuanId: selectedTujuan, namaUnitTujuan: '',
                   produkId: selectedProduk, namaProduk: '', jumlah: int.tryParse(qtyCtrl.text) ?? 0, waktuKirim: DateTime.now(),
                 ));
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Permintaan transfer stok berhasil diajukan.' : (context.read<GudangProvider>().lastError ?? 'Transfer stok gagal.'))));
+                messenger.showSnackBar(SnackBar(content: Text(ok ? 'Permintaan transfer stok berhasil diajukan.' : (gudangProv.lastError ?? 'Transfer stok gagal.'))));
               },
               child: const Text('Kirim'),
             ),
           ],
         ),
       ),
-    );
+    ).whenComplete(qtyCtrl.dispose);
   }
 
   void _showCatatOpnameDialog(BuildContext context) {
+    final messenger = ScaffoldMessenger.of(context);
+    final gudangProv = context.read<GudangProvider>();
+    final unitId = context.read<AuthProvider>().selectedUnitId;
+    if (unitId == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Pilih unit usaha terlebih dahulu sebelum mencatat stok opname.')),
+      );
+      return;
+    }
+    final products = context.read<ProdukProvider>().daftarProduk.where((p) => p.unitId == unitId).toList();
+    if (products.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Belum ada produk pada unit ini untuk dicatat stok opname.')),
+      );
+      return;
+    }
     final fisikCtrl = TextEditingController();
     final alasanCtrl = TextEditingController();
-    final unitId = context.read<AuthProvider>().selectedUnitId;
-    final products = context.read<ProdukProvider>().daftarProduk.where((p) => p.unitId == unitId).toList();
-    if (unitId == null || products.isEmpty) return;
     int selectedProduct = products.first.id;
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(builder: (context, setState) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (dialogCtx, setDialogState) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Catat Stok Opname Fisik', style: TextStyle(fontWeight: FontWeight.bold)),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -655,7 +788,7 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
             value: selectedProduct,
             decoration: const InputDecoration(labelText: 'Pilih Produk', border: OutlineInputBorder()),
             items: products.map((p) => DropdownMenuItem(value: p.id, child: Text(p.nama))).toList(),
-            onChanged: (value) => setState(() => selectedProduct = value!),
+            onChanged: (value) => setDialogState(() => selectedProduct = value!),
           ),
           const SizedBox(height: 12),
           TextField(controller: fisikCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Jumlah Stok Fisik Riil', border: OutlineInputBorder())),
@@ -666,18 +799,21 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
           ElevatedButton(onPressed: () async {
             final product = products.firstWhere((p) => p.id == selectedProduct);
-            final ok = await context.read<GudangProvider>().catatOpname(StokOpnameModel(
+            final ok = await gudangProv.catatOpname(StokOpnameModel(
               id: 0, unitId: unitId, namaUnit: '', productId: product.id, namaProduk: product.nama,
               stokSistem: product.stok, stokFisik: int.tryParse(fisikCtrl.text) ?? -1,
               alasan: alasanCtrl.text, tanggal: DateTime.now(),
             ));
             if (!ctx.mounted) return;
             Navigator.pop(ctx);
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Stok opname berhasil disimpan.' : (context.read<GudangProvider>().lastError ?? 'Stok opname gagal.'))));
+            messenger.showSnackBar(SnackBar(content: Text(ok ? 'Stok opname berhasil disimpan.' : (gudangProv.lastError ?? 'Stok opname gagal.'))));
           }, child: const Text('Simpan Opname')),
         ],
       )),
-    );
+    ).whenComplete(() {
+      fisikCtrl.dispose();
+      alasanCtrl.dispose();
+    });
   }
 
 }

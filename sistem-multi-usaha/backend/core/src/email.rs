@@ -1,8 +1,38 @@
 use lettre::message::header::ContentType;
+use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use rand::Rng;
 use serde_json::json;
+use std::time::Duration;
+
+pub(crate) const OTP_EMAIL_SUBJECT: &str = "Kode OTP Masuk Multi-Usaha";
+
+pub(crate) fn sanitize_display_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\\' | ',' | ';'))
+        .take(80)
+        .collect();
+    cleaned.trim().to_string()
+}
+
+pub(crate) fn build_recipient_mailbox(
+    recipient_name: &str,
+    recipient_email: &str,
+) -> Result<Mailbox, String> {
+    let addr: Address = recipient_email
+        .trim()
+        .parse()
+        .map_err(|e| format!("Alamat email penerima tidak valid: {}", e))?;
+    let safe_name = sanitize_display_name(recipient_name);
+    let name_opt = if safe_name.is_empty() {
+        None
+    } else {
+        Some(safe_name)
+    };
+    Ok(Mailbox::new(name_opt, addr))
+}
 
 pub fn generate_dynamic_otp() -> String {
     let mut rng = rand::thread_rng();
@@ -36,11 +66,14 @@ Tim Keamanan Multi-Usaha
     if !resend_api_key.trim().is_empty() {
         let from_email = std::env::var("RESEND_FROM")
             .unwrap_or_else(|_| "MultiUsaha <onboarding@resend.dev>".to_string());
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| format!("Gagal menginisialisasi HTTP client Resend: {}", e))?;
         let payload = json!({
             "from": from_email,
-            "to": [recipient_email],
-            "subject": format!("Kode OTP Masuk Multi-Usaha: {}", otp_code),
+            "to": [recipient_email.trim()],
+            "subject": OTP_EMAIL_SUBJECT,
             "text": email_body,
         });
 
@@ -77,16 +110,15 @@ Tim Keamanan Multi-Usaha
         .unwrap_or_else(|_| "MultiUsaha <no-reply@multi-usaha.com>".to_string());
 
     if !smtp_host.trim().is_empty() && !smtp_user.trim().is_empty() {
+        let to_mailbox = build_recipient_mailbox(recipient_name, recipient_email)?;
         let email = Message::builder()
             .from(
                 smtp_from
                     .parse()
                     .map_err(|e| format!("Header FROM tidak valid: {}", e))?,
             )
-            .to(format!("{} <{}>", recipient_name, recipient_email)
-                .parse()
-                .map_err(|e| format!("Header TO tidak valid: {}", e))?)
-            .subject("Kode OTP Masuk Multi-Usaha")
+            .to(to_mailbox)
+            .subject(OTP_EMAIL_SUBJECT)
             .header(ContentType::TEXT_PLAIN)
             .body(email_body)
             .map_err(|e| format!("Gagal menyusun pesan email: {}", e))?;
@@ -116,10 +148,37 @@ Tim Keamanan Multi-Usaha
         return Ok(());
     }
 
-    // 3. Fallback tanpa membocorkan kode OTP ke log server
+    // 3. Fallback: di production wajib gagal (fail-fast), di non-prod hanya log tanpa bocorkan OTP
+    let is_production = std::env::var("APP_ENV")
+        .map(|v| v.trim().eq_ignore_ascii_case("production"))
+        .unwrap_or(false);
+    if is_production {
+        tracing::error!(
+            "❌ Gateway email (RESEND_API_KEY / SMTP_HOST) belum dikonfigurasi di production!"
+        );
+        return Err("Gateway email belum dikonfigurasi di production.".to_string());
+    }
+
     tracing::warn!(
         "⚠️ Gateway email (RESEND_API_KEY / SMTP_HOST) belum dikonfigurasi; pengiriman email OTP ke {} dilewati.",
         recipient_email
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_recipient_mailbox, sanitize_display_name, OTP_EMAIL_SUBJECT};
+
+    #[test]
+    fn sanitizes_header_injection_and_keeps_otp_out_of_subject() {
+        let dirty = "Budi\r\nBcc: evil@attacker.tld <bad>";
+        let safe = sanitize_display_name(dirty);
+        assert!(!safe.contains('\r') && !safe.contains('\n'));
+        assert!(!safe.contains('<') && !safe.contains('>'));
+
+        let mb = build_recipient_mailbox(dirty, "owner@usaha.id").expect("mailbox harus valid");
+        assert_eq!(mb.email.to_string(), "owner@usaha.id");
+        assert!(!OTP_EMAIL_SUBJECT.chars().any(|c| c.is_ascii_digit()));
+    }
 }

@@ -70,12 +70,13 @@ CREATE TABLE IF NOT EXISTS inventories (
     id SERIAL PRIMARY KEY,
     unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
     product_id INT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    qty INT NOT NULL DEFAULT 0,
+    qty INT NOT NULL DEFAULT 0 CHECK (qty >= 0),
     reserved_qty INT NOT NULL DEFAULT 0 CHECK (reserved_qty >= 0),
     min_stock INT NOT NULL DEFAULT 5,
     lokasi_rak VARCHAR(50),
     created_at TIMESTAMP NOT NULL DEFAULT now(),
-    CONSTRAINT uq_inventory_unit_product UNIQUE (unit_id, product_id)
+    CONSTRAINT uq_inventory_unit_product UNIQUE (unit_id, product_id),
+    CONSTRAINT ck_inventories_qty_ge_reserved CHECK (qty >= reserved_qty)
 );
 
 CREATE INDEX IF NOT EXISTS ix_inventories_unit_id ON inventories(unit_id);
@@ -242,6 +243,31 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS ix_audit_logs_owner_waktu ON audit_logs(owner_id, waktu);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_owner_id_desc ON audit_logs(owner_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cashier_shifts_unit_open
+    ON cashier_shifts(unit_id) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS ix_cashier_shifts_unit_waktu
+    ON cashier_shifts(unit_id, waktu_buka DESC);
+CREATE INDEX IF NOT EXISTS ix_stock_movements_inventory_id ON stock_movements(inventory_id);
+CREATE INDEX IF NOT EXISTS ix_stock_movements_transfer_asal
+    ON stock_movements(unit_asal_id, id DESC) WHERE tipe = 'transfer';
+CREATE INDEX IF NOT EXISTS ix_stock_movements_transfer_tujuan
+    ON stock_movements(unit_tujuan_id, id DESC) WHERE tipe = 'transfer';
+CREATE INDEX IF NOT EXISTS ix_stock_requests_owner_unit_id
+    ON stock_requests(owner_id, unit_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_stock_opnames_owner_unit_id
+    ON stock_opnames(owner_id, unit_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_transaction_items_product_id ON transaction_items(product_id);
+CREATE INDEX IF NOT EXISTS ix_transaction_refunds_unit_created
+    ON transaction_refunds(unit_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_transaction_refunds_owner_created
+    ON transaction_refunds(owner_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_transactions_unit_status_tanggal
+    ON transactions(unit_id, status, tanggal DESC);
+CREATE INDEX IF NOT EXISTS ix_transactions_kasir_id ON transactions(kasir_id);
+CREATE INDEX IF NOT EXISTS ix_user_units_unit_user ON user_units(unit_id, user_id);
+CREATE INDEX IF NOT EXISTS ix_users_owner_id ON users(owner_id) WHERE owner_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_lower_email ON users(LOWER(email));
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id SERIAL PRIMARY KEY,
@@ -282,9 +308,9 @@ CREATE INDEX IF NOT EXISTS ix_ai_anomaly_resolutions_owner ON ai_anomaly_resolut
 -- 1. VIEW (Ringkasan Konsolidasi & Monitoring Keuangan)
 -- ----------------------------------------------------------------------------
 
--- View A: Ringkasan Performa Cabang & Pendapatan Real-time
+-- View A: Ringkasan Performa Cabang & Pendapatan Real-time (Pre-aggregated untuk hindari Cartesian product)
 CREATE OR REPLACE VIEW view_ringkasan_unit_usaha AS
-SELECT 
+SELECT
     u.id AS unit_id,
     u.owner_id,
     u.nama AS nama_unit,
@@ -293,14 +319,27 @@ SELECT
     u.kategori_portofolio,
     u.has_pos,
     u.status,
-    COALESCE(SUM(CASE WHEN t.status = 'selesai' THEN t.total ELSE 0 END), 0) AS total_omzet,
-    COUNT(DISTINCT t.id) AS total_transaksi,
-    COUNT(DISTINCT i.product_id) AS total_item_terdaftar,
-    COALESCE(SUM(CASE WHEN i.qty <= i.min_stock THEN 1 ELSE 0 END), 0) AS jumlah_stok_kritis
+    COALESCE(tx.total_omzet, 0) AS total_omzet,
+    COALESCE(tx.total_transaksi, 0) AS total_transaksi,
+    COALESCE(inv.total_item_terdaftar, 0) AS total_item_terdaftar,
+    COALESCE(inv.jumlah_stok_kritis, 0) AS jumlah_stok_kritis
 FROM business_units u
-LEFT JOIN transactions t ON u.id = t.unit_id
-LEFT JOIN inventories i ON u.id = i.unit_id
-GROUP BY u.id, u.owner_id, u.nama, u.jenis_usaha, u.lokasi, u.kategori_portofolio, u.has_pos, u.status;
+LEFT JOIN (
+    SELECT
+        unit_id,
+        COALESCE(SUM(CASE WHEN status = 'selesai' THEN total ELSE 0 END), 0) AS total_omzet,
+        COUNT(*) AS total_transaksi
+    FROM transactions
+    GROUP BY unit_id
+) tx ON tx.unit_id = u.id
+LEFT JOIN (
+    SELECT
+        unit_id,
+        COUNT(DISTINCT product_id) AS total_item_terdaftar,
+        COALESCE(SUM(CASE WHEN qty <= min_stock THEN 1 ELSE 0 END), 0) AS jumlah_stok_kritis
+    FROM inventories
+    GROUP BY unit_id
+) inv ON inv.unit_id = u.id;
 
 -- View B: Produk Kritis & Perlu Restok
 CREATE OR REPLACE VIEW view_produk_stok_kritis AS
@@ -326,22 +365,22 @@ WHERE i.qty <= i.min_stock;
 -- 2. FUNCTION (Fungsi Perhitungan, Validasi & Logic)
 -- ----------------------------------------------------------------------------
 
--- Fungsi A: Validasi Ketersediaan Stok Sebelum Transaksi (Dengan Row-Level Pessimistic Lock FOR UPDATE)
+-- Fungsi A: Validasi Ketersediaan Stok Bebas (qty - reserved_qty) dengan Row-Level Lock FOR UPDATE
 CREATE OR REPLACE FUNCTION fn_cek_ketersediaan_stok(
     p_unit_id INT,
     p_product_id INT,
     p_qty INT
 ) RETURNS BOOLEAN AS $$
 DECLARE
-    v_stok_tersedia INT;
+    v_stok_bebas INT;
 BEGIN
     -- Menggunakan FOR UPDATE untuk mencegah Race Condition / Concurrency Conflict
-    SELECT qty INTO v_stok_tersedia 
-    FROM inventories 
+    SELECT (qty - reserved_qty) INTO v_stok_bebas
+    FROM inventories
     WHERE unit_id = p_unit_id AND product_id = p_product_id
     FOR UPDATE;
 
-    IF v_stok_tersedia IS NULL OR v_stok_tersedia < p_qty THEN
+    IF v_stok_bebas IS NULL OR v_stok_bebas < p_qty THEN
         RETURN FALSE;
     END IF;
     RETURN TRUE;
@@ -431,13 +470,18 @@ BEGIN
         SET 
             pendapatan_bulan_ini = CASE 
                 WHEN COALESCE(periode_omzet, '') = v_periode_trx THEN COALESCE(pendapatan_bulan_ini, 0) + NEW.total
-                ELSE NEW.total
+                WHEN v_periode_trx > COALESCE(periode_omzet, '') THEN NEW.total
+                ELSE COALESCE(pendapatan_bulan_ini, 0)
             END,
             pengeluaran_bulan_ini = CASE 
                 WHEN COALESCE(periode_omzet, '') = v_periode_trx THEN COALESCE(pengeluaran_bulan_ini, 0)
-                ELSE 0
+                WHEN v_periode_trx > COALESCE(periode_omzet, '') THEN 0
+                ELSE COALESCE(pengeluaran_bulan_ini, 0)
             END,
-            periode_omzet = v_periode_trx
+            periode_omzet = CASE
+                WHEN v_periode_trx >= COALESCE(periode_omzet, '') THEN v_periode_trx
+                ELSE periode_omzet
+            END
         WHERE id = NEW.unit_id;
     END IF;
     RETURN NEW;
@@ -474,6 +518,7 @@ CREATE OR REPLACE PROCEDURE sp_proses_checkout_kasir(
 AS $$
 DECLARE
     item JSONB;
+    agg_item RECORD;
     v_prod_id INT;
     v_qty INT;
     v_harga NUMERIC(14,2);
@@ -496,20 +541,23 @@ BEGIN
         RETURN;
     END IF;
 
-    -- 2. Validasi Ketersediaan Stok (barang fisik & aset rental yang memiliki product_id valid > 0)
-    FOR item IN SELECT * FROM jsonb_array_elements(p_items)
+    -- 2. Validasi Ketersediaan Stok Bebas teragregasi per product_id dengan urutan lock deterministik
+    FOR agg_item IN
+        SELECT
+            (elem->>'product_id')::INT AS product_id,
+            SUM(COALESCE((elem->>'qty')::BIGINT, 1)) AS total_qty
+        FROM jsonb_array_elements(p_items) AS elem
+        WHERE COALESCE((elem->>'product_id')::INT, 0) > 0
+          AND LOWER(COALESCE(elem->>'tipe', 'barang')) IN ('barang', 'rental')
+        GROUP BY (elem->>'product_id')::INT
+        ORDER BY (elem->>'product_id')::INT ASC
     LOOP
-        v_prod_id := COALESCE((item->>'product_id')::INT, 0);
-        v_qty := COALESCE((item->>'qty')::INT, 1);
-        v_tipe := COALESCE(item->>'tipe', 'barang');
-        
-        -- Cek stok untuk item 'barang' dan 'rental' (aset fisik keluar dari gudang)
-        IF v_prod_id > 0 AND LOWER(v_tipe) IN ('barang', 'rental') THEN
-            IF NOT fn_cek_ketersediaan_stok(p_unit_id, v_prod_id, v_qty) THEN
-                p_status_out := 'error';
-                p_pesan_out := 'Gagal: Stok untuk produk ID #' || v_prod_id || ' tidak mencukupi!';
-                RETURN;
-            END IF;
+        IF agg_item.total_qty <= 0
+           OR agg_item.total_qty > 2147483647
+           OR NOT fn_cek_ketersediaan_stok(p_unit_id, agg_item.product_id, agg_item.total_qty::INT) THEN
+            p_status_out := 'error';
+            p_pesan_out := 'Gagal: Stok bebas untuk produk ID #' || agg_item.product_id || ' tidak mencukupi!';
+            RETURN;
         END IF;
     END LOOP;
 
@@ -640,7 +688,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 
--- PROSEDUR 2: BUKA SHIFT KASIR
+-- PROSEDUR 2: BUKA SHIFT KASIR (Atomik terhadap uq_cashier_shifts_unit_open)
 CREATE OR REPLACE PROCEDURE sp_buka_shift_kasir(
     IN p_unit_id INT,
     IN p_kasir_id INT,
@@ -652,18 +700,18 @@ CREATE OR REPLACE PROCEDURE sp_buka_shift_kasir(
 )
 AS $$
 BEGIN
-    -- Pastikan tidak ada shift yang masih menggantung terbuka
-    IF EXISTS (SELECT 1 FROM cashier_shifts WHERE unit_id = p_unit_id AND status = 'open') THEN
+    BEGIN
+        INSERT INTO cashier_shifts (
+            unit_id, kasir_id, nama_kasir, modal_awal, total_penjualan_tunai, total_penjualan_non_tunai, total_transaksi, waktu_buka, status
+        ) VALUES (
+            p_unit_id, p_kasir_id, p_nama_kasir, p_modal_awal, 0, 0, 0, now(), 'open'
+        ) RETURNING id INTO p_shift_id;
+    EXCEPTION WHEN unique_violation THEN
+        p_shift_id := NULL;
         p_status_out := 'error';
         p_pesan_out := 'Masih ada shift kasir yang terbuka pada unit ini. Tutup shift terlebih dahulu.';
         RETURN;
-    END IF;
-
-    INSERT INTO cashier_shifts (
-        unit_id, kasir_id, nama_kasir, modal_awal, total_penjualan_tunai, total_penjualan_non_tunai, total_transaksi, waktu_buka, status
-    ) VALUES (
-        p_unit_id, p_kasir_id, p_nama_kasir, p_modal_awal, 0, 0, 0, now(), 'open'
-    ) RETURNING id INTO p_shift_id;
+    END;
 
     p_status_out := 'success';
     p_pesan_out := 'Shift kasir berhasil dibuka dengan modal awal Rp ' || p_modal_awal;
@@ -671,7 +719,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 
--- PROSEDUR 3: TUTUP SHIFT KASIR
+-- PROSEDUR 3: TUTUP SHIFT KASIR (Dengan Row-Level Lock FOR UPDATE)
 CREATE OR REPLACE PROCEDURE sp_tutup_shift_kasir(
     IN p_shift_id INT,
     IN p_uang_fisik_laci NUMERIC(14,2),
@@ -684,7 +732,11 @@ DECLARE
     v_shift RECORD;
     v_total_seharusnya NUMERIC(14,2);
 BEGIN
-    SELECT * INTO v_shift FROM cashier_shifts WHERE id = p_shift_id AND status = 'open';
+    SELECT * INTO v_shift
+    FROM cashier_shifts
+    WHERE id = p_shift_id AND status = 'open'
+    FOR UPDATE;
+
     IF NOT FOUND THEN
         p_status_out := 'error';
         p_pesan_out := 'Shift kasir tidak ditemukan atau sudah ditutup!';
@@ -808,7 +860,7 @@ CREATE TABLE IF NOT EXISTS qris_payments (
     unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
     kasir_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     base_amount NUMERIC(14,2) NOT NULL CHECK (base_amount > 0),
-    unique_code INT NOT NULL CHECK (unique_code BETWEEN 1 AND 99),
+    unique_code INT NOT NULL CHECK (unique_code BETWEEN 0 AND 99),
     total_amount NUMERIC(14,2) NOT NULL CHECK (total_amount > 0),
     qris_payload TEXT NOT NULL,
     cart_snapshot JSONB NOT NULL,
@@ -830,6 +882,12 @@ CREATE INDEX IF NOT EXISTS ix_qris_payments_status_expires
 CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_unit_amount
     ON qris_payments(unit_id, total_amount)
     WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS ix_qris_payments_trx_id
+    ON qris_payments(trx_id) WHERE trx_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_unit_gobiz_configs_merchant
+    ON unit_gobiz_configs(gobiz_merchant_id) WHERE gobiz_merchant_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_rental_service_orders_trx_id
+    ON rental_service_orders(trx_id);
 
 -- ----------------------------------------------------------------------------
 -- 6. SEED DATA DEFAULT (DATABASE SAMPLE DATA)

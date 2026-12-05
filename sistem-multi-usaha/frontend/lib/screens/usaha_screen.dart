@@ -693,6 +693,7 @@ class UsahaScreen extends StatelessWidget {
   }
 
   void _konfirmasiHapusUsaha(BuildContext context, UsahaModel usaha) {
+    final messenger = ScaffoldMessenger.of(context);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -714,7 +715,7 @@ class UsahaScreen extends StatelessWidget {
               final success = await provider.hapusUsaha(usaha.id);
               if (!ctx.mounted) return;
               if (success) Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
+              messenger.showSnackBar(
                 SnackBar(
                   content: Text(
                     success
@@ -732,6 +733,7 @@ class UsahaScreen extends StatelessWidget {
   }
 
   void _showTambahUsahaDialog(BuildContext context) {
+    final messenger = ScaffoldMessenger.of(context);
     final namaCtrl = TextEditingController();
     final jenisCtrl = TextEditingController();
     final lokasiCtrl = TextEditingController();
@@ -741,7 +743,7 @@ class UsahaScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Tambah Unit Usaha Baru', style: TextStyle(fontWeight: FontWeight.bold)),
           content: SizedBox(
@@ -788,7 +790,7 @@ class UsahaScreen extends StatelessWidget {
                       Switch(
                         value: usePos,
                         activeThumbColor: AppTheme.accentGreen,
-                        onChanged: (val) => setState(() => usePos = val),
+                        onChanged: (val) => setDialogState(() => usePos = val),
                       ),
                     ],
                   ),
@@ -817,7 +819,7 @@ class UsahaScreen extends StatelessWidget {
                 );
                 if (!ctx.mounted) return;
                 if (success) Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   SnackBar(
                     content: Text(
                       success
@@ -832,7 +834,11 @@ class UsahaScreen extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      namaCtrl.dispose();
+      jenisCtrl.dispose();
+      lokasiCtrl.dispose();
+    });
   }
 
   Widget _buildNavigationDrawer(BuildContext context) {

@@ -13,7 +13,7 @@
 	encode zstd gzip
 
 	request_body {
-		max_size 16MB
+		max_size 10MB
 	}
 
 	@metrics {
@@ -26,12 +26,14 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'"
 		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
 		-Server
 	}
 
 	reverse_proxy backend-core:8000 {
 		header_up X-Real-IP {remote_host}
+		header_up -CF-Connecting-IP
 		transport http {
 			dial_timeout 5s
 			response_header_timeout 30s

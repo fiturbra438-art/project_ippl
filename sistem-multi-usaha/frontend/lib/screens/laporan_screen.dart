@@ -130,7 +130,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
         SizedBox(
           width: 220,
           child: DropdownButtonFormField<int?>(
-            value: _unitId,
+            value: (_unitId == null || units.any((u) => u.id == _unitId)) ? _unitId : null,
             decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
             items: [
               const DropdownMenuItem<int?>(value: null, child: Text('Semua unit yang dapat diakses')),

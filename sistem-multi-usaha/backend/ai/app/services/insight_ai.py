@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -9,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.security import Claims
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
 GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
@@ -238,7 +241,8 @@ def _generate_with_gemini(
             reply = getattr(interaction, "output_text", None)
             if isinstance(reply, str) and reply.strip() and len(reply) <= 16000:
                 return reply.strip(), f"gemini:{candidate}"
-        except Exception:
+        except Exception as exc:
+            logger.warning("Gemini model %s gagal: %s", candidate, exc)
             continue
 
     raise ProviderUnavailable
@@ -327,9 +331,25 @@ def build_reply(
     message: str,
     conversation_id: int | None = None,
 ) -> dict:
+    # Fase 1 (TX singkat): Validasi sesi, reservasi kuota, baca context & history, lalu COMMIT
+    # agar exclusive row-lock pada tabel `users` dilepas sebelum panggilan jaringan LLM.
+    quota_reserved = False
     try:
         db.execute(text("SET LOCAL lock_timeout = '3s'"))
         db.execute(text("SET LOCAL statement_timeout = '8s'"))
+
+        if conversation_id is not None:
+            found = db.execute(
+                text(
+                    """
+                    SELECT id FROM chat_sessions WHERE id = :id AND owner_id = :owner_id
+                    """
+                ),
+                {"id": conversation_id, "owner_id": claims.owner_id},
+            ).scalar_one_or_none()
+            if found is None:
+                raise ConversationNotFound
+
         remaining = db.execute(
             text(
                 """
@@ -343,18 +363,7 @@ def build_reply(
         if remaining is None:
             raise QuotaExceeded
 
-        if conversation_id is not None:
-            found = db.execute(
-                text(
-                    """
-                    SELECT id FROM chat_sessions WHERE id = :id AND owner_id = :owner_id
-                    """
-                ),
-                {"id": conversation_id, "owner_id": claims.owner_id},
-            ).scalar_one_or_none()
-            if found is None:
-                raise ConversationNotFound
-        else:
+        if conversation_id is None:
             conversation_id = db.execute(
                 text(
                     """
@@ -375,12 +384,39 @@ def build_reply(
             {"id": conversation_id},
         ).mappings().all()
 
+        context = business_context(db, claims.owner_id)
+        db.commit()
+        quota_reserved = True
+    except Exception:
+        db.rollback()
+        raise
+
+    # Fase 2 (Tanpa DB lock): Panggil provider LLM / analitik
+    try:
         reply, source = generate_reply(
             message,
             [dict(row) for row in reversed(history)],
-            business_context(db, claims.owner_id),
+            context,
         )
+    except Exception:
+        if quota_reserved:
+            try:
+                db.execute(
+                    text(
+                        """
+                        UPDATE users SET sisa_kuota_ai = COALESCE(sisa_kuota_ai, 0) + 1
+                        WHERE id = :owner_id
+                        """
+                    ),
+                    {"owner_id": claims.owner_id},
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+        raise
 
+    # Fase 3 (TX singkat): Simpan percakapan user + assistant
+    try:
         db.execute(
             text(
                 """
@@ -394,14 +430,15 @@ def build_reply(
             ],
         )
         db.commit()
-        return {
-            "reply": reply,
-            "remaining_quota": remaining,
-            "conversation_id": conversation_id,
-            "balasan": reply,
-            "sisa_kuota_ai": remaining,
-            "sumber": source,
-        }
     except Exception:
         db.rollback()
         raise
+
+    return {
+        "reply": reply,
+        "remaining_quota": remaining,
+        "conversation_id": conversation_id,
+        "balasan": reply,
+        "sisa_kuota_ai": remaining,
+        "sumber": source,
+    }

@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.ai import ApiResponse, WhatIfRequest
-from app.security import Claims, ensure_owner, ensure_unit_access, get_claims
+from app.security import Claims, ensure_owner, ensure_roles, ensure_unit_access, get_claims
 from app.services.portofolio import generate_portfolio, simulate_what_if
 
 router = APIRouter()
@@ -29,6 +29,7 @@ def what_if(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
+    ensure_roles(claims, ("owner", "manager", "auditor"))
     ensure_unit_access(db, claims, payload.unit_sumber_id)
     ensure_unit_access(db, claims, payload.unit_tujuan_id)
     data = simulate_what_if(

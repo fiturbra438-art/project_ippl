@@ -50,7 +50,7 @@ enum ModeOperasiKasir { retail, rental, jasa, fleksibel }
 class PosProvider extends ChangeNotifier {
   final List<CartItem> _keranjang = [];
   double _diskonPersen = 0.0;
-  MetodeBayar _metodeBayar = MetodeBayar.qris;
+  MetodeBayar _metodeBayar = MetodeBayar.tunai;
   ModeOperasiKasir _modeOperasi = ModeOperasiKasir.fleksibel;
   String _namaPelanggan = '';
   String _catatanTransaksi = '';
@@ -375,6 +375,64 @@ class PosProvider extends ChangeNotifier {
     return null;
   }
 
+  // 4b-2. Buat tagihan QRIS nominal bebas (mirip fitur "Tagih via QRIS" GoPay Merchant)
+  Future<QrisPaymentSession?> createCustomQrisPayment({
+    required int unitId,
+    required double nominal,
+    String? keterangan,
+    String? customerName,
+    bool useUniqueCode = false,
+  }) async {
+    if (nominal <= 0) {
+      _lastError = 'Nominal tagihan QRIS harus lebih besar dari Rp 0.';
+      notifyListeners();
+      return null;
+    }
+    _lastError = null;
+    final label = (keterangan != null && keterangan.trim().isNotEmpty)
+        ? keterangan.trim()
+        : 'Tagihan QRIS';
+    final cust = (customerName != null && customerName.trim().isNotEmpty)
+        ? customerName.trim()
+        : null;
+
+    final payload = <String, dynamic>{
+      'unit_id': unitId,
+      'items': [
+        {
+          'produk_id': null,
+          'nama': label,
+          'jumlah': 1,
+          'tipe': 'jasa',
+          'harga_satuan': nominal,
+          'diskon': 0,
+          'catatan': label,
+        },
+      ],
+      'keterangan': label,
+      'customer_name': cust,
+      'notes': label,
+      'operation_mode': 'fleksibel',
+      'diskon_nominal': 0,
+      'use_unique_code': useUniqueCode,
+    };
+
+    try {
+      final res = await ApiService.post('/pos/qris/create', payload);
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        return QrisPaymentSession.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+      _lastError = res?['message'] as String? ?? 'Gagal membuat tagihan QRIS.';
+    } catch (e) {
+      debugPrint('PosProvider.createCustomQrisPayment error: $e');
+      _lastError = 'Gagal membuat tagihan QRIS: $e';
+    }
+    notifyListeners();
+    return null;
+  }
+
   // 4c. Cek status sesi QRIS (dipanggil polling dialog tiap 3 detik)
   Future<QrisPaymentSession?> fetchQrisPaymentStatus(String paymentCode) async {
     try {
@@ -562,6 +620,19 @@ class PosProvider extends ChangeNotifier {
   void setDiskon(double persen) {
     _diskonPersen = persen;
     notifyListeners();
+  }
+
+  String get metodeBayarLabel {
+    switch (_metodeBayar) {
+      case MetodeBayar.tunai:
+        return 'Tunai';
+      case MetodeBayar.qris:
+        return 'QRIS';
+      case MetodeBayar.transferBank:
+        return 'Transfer Bank';
+      case MetodeBayar.kartuDebit:
+        return 'Kartu Debit';
+    }
   }
 
   void setMetodeBayar(MetodeBayar metode) {

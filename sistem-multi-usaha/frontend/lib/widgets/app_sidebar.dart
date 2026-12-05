@@ -39,7 +39,11 @@ class AppSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-    final role = auth.currentUser?.role ?? UserRole.owner;
+    final currentUser = auth.currentUser;
+    if (currentUser == null) {
+      return const SizedBox.shrink();
+    }
+    final role = currentUser.role;
 
     return Container(
       width: 250,
@@ -174,13 +178,16 @@ class AppSidebar extends StatelessWidget {
                 style: const TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold),
               ),
             ),
-            title: Text(auth.currentUser?.nama ?? 'User', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            subtitle: Text(auth.currentUser?.role.label ?? 'Owner', style: const TextStyle(fontSize: 11)),
+            title: Text(currentUser.nama, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            subtitle: Text(currentUser.role.label, style: const TextStyle(fontSize: 11)),
             trailing: IconButton(
               icon: const Icon(Icons.logout_rounded, size: 18, color: AppTheme.textSecondary),
               onPressed: () {
                 auth.logout();
-                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const LoginScreen()),
+                  (_) => false,
+                );
               },
             ),
           ),

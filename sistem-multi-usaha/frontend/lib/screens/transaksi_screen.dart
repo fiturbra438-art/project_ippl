@@ -417,6 +417,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
   }
 
   void _showTambahTransaksiDialog(BuildContext context) {
+    final messenger = ScaffoldMessenger.of(context);
     final jumlahCtrl = TextEditingController();
     final kategoriCtrl = TextEditingController();
     JenisTransaksi jenis = JenisTransaksi.pemasukan;
@@ -424,7 +425,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Catat Transaksi Kas', style: TextStyle(fontWeight: FontWeight.bold)),
           content: Column(
@@ -438,7 +439,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
                       value: JenisTransaksi.pemasukan,
                       groupValue: jenis,
                       contentPadding: EdgeInsets.zero,
-                      onChanged: (val) => setState(() => jenis = val!),
+                      onChanged: (val) => setDialogState(() => jenis = val!),
                     ),
                   ),
                   Expanded(
@@ -447,7 +448,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
                       value: JenisTransaksi.pengeluaran,
                       groupValue: jenis,
                       contentPadding: EdgeInsets.zero,
-                      onChanged: (val) => setState(() => jenis = val!),
+                      onChanged: (val) => setDialogState(() => jenis = val!),
                     ),
                   ),
                 ],
@@ -476,7 +477,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
                     (units.isEmpty ? null : units.first.id);
                 final kategori = kategoriCtrl.text.trim();
                 if (nominal <= 0 || kategori.isEmpty || unitId == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  messenger.showSnackBar(
                     const SnackBar(
                       content: Text('Pilih unit dan isi kategori serta nominal yang valid.'),
                     ),
@@ -492,7 +493,7 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
                 );
                 if (!ctx.mounted) return;
                 if (success) Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   SnackBar(
                     content: Text(
                       success
@@ -507,7 +508,10 @@ class _TransaksiScreenState extends State<TransaksiScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      jumlahCtrl.dispose();
+      kategoriCtrl.dispose();
+    });
   }
 
   Widget _buildNavigationDrawer(BuildContext context) {

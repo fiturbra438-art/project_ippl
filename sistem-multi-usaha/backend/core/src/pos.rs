@@ -8,7 +8,7 @@ use chrono::Local;
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::auth::{accessible_unit_ids, ensure_unit_access};
+use crate::auth::{accessible_unit_ids, ensure_roles, ensure_unit_access};
 use crate::models::{
     Claims, JenisTransaksi, RefundItemModel, RefundModel, RentalServiceOrderModel, ShiftKasirModel,
     StatusShift, TransaksiDetailModel, TransaksiItemDetailModel, TransaksiModel,
@@ -19,6 +19,42 @@ use crate::schemas::{
     UpdateServiceStatusRequest,
 };
 use crate::state::AppState;
+
+const MAX_MONETARY_AMOUNT: f64 = 999_999_999_999.99;
+
+/// Memvalidasi angka moneter `f64` menjadi `Decimal` aman dalam batas `NUMERIC(14,2)`
+/// tanpa silent zeroing (misalnya float finite `1e30`) atau overflow SQL.
+pub(crate) fn parse_non_negative_decimal(
+    value: f64,
+    field_name: &str,
+) -> Result<rust_decimal::Decimal, (StatusCode, String)> {
+    if !value.is_finite() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("{field_name} harus berupa angka yang valid."),
+        ));
+    }
+    if value < 0.0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("{field_name} tidak boleh negatif."),
+        ));
+    }
+    if value > MAX_MONETARY_AMOUNT {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("{field_name} melebihi batas maksimum yang diizinkan (999.999.999.999,99)."),
+        ));
+    }
+    rust_decimal::Decimal::from_f64_retain(value)
+        .map(|d| d.round_dp(2))
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("{field_name} tidak dapat dikonversi ke nilai desimal."),
+            )
+        })
+}
 
 #[derive(Debug, Deserialize)]
 pub struct TransaksiQuery {
@@ -214,17 +250,20 @@ pub async fn buka_shift(
             .into_response();
     }
 
-    if payload.modal_awal < 0.0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse::<ShiftKasirModel> {
-                status: "error".to_string(),
-                message: "Modal awal tidak boleh negatif.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
-    }
+    let modal_awal_dec = match parse_non_negative_decimal(payload.modal_awal, "Modal awal") {
+        Ok(d) => d,
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<ShiftKasirModel> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
 
     let kasir_id = claims.user_id;
     let kasir_nama = claims.sub.clone();
@@ -234,7 +273,7 @@ pub async fn buka_shift(
             .bind(payload.unit_id as i32)
             .bind(kasir_id as i32)
             .bind(&kasir_nama)
-            .bind(rust_decimal::Decimal::from_f64_retain(payload.modal_awal).unwrap_or_default())
+            .bind(modal_awal_dec)
             .fetch_one(&state.db)
             .await;
 
@@ -328,6 +367,23 @@ pub async fn tutup_shift(
         )
             .into_response();
     }
+    let uang_fisik_dec = match parse_non_negative_decimal(
+        payload.uang_fisik_laci.unwrap_or(0.0),
+        "Uang fisik laci",
+    ) {
+        Ok(d) => d,
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<ShiftKasirModel> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
     let result: Result<
         (
             Option<rust_decimal::Decimal>,
@@ -337,10 +393,7 @@ pub async fn tutup_shift(
         sqlx::Error,
     > = sqlx::query_as("CALL sp_tutup_shift_kasir($1, $2, NULL, NULL, NULL)")
         .bind(payload.shift_id as i32)
-        .bind(
-            rust_decimal::Decimal::from_f64_retain(payload.uang_fisik_laci.unwrap_or(0.0))
-                .unwrap_or_default(),
-        )
+        .bind(uang_fisik_dec)
         .fetch_one(&state.db)
         .await;
 
@@ -453,7 +506,7 @@ pub(crate) async fn prepare_checkout_items(
 
         let (harga_final, nama_final) = if let Some(pid) = prod_id_opt {
             let info_server: Option<(rust_decimal::Decimal, String, i32)> = sqlx::query_as(
-                "SELECT p.harga_jual, p.nama, i.qty
+                "SELECT p.harga_jual, p.nama, (i.qty - i.reserved_qty) AS stok_bebas
                  FROM products p
                  JOIN inventories i ON i.product_id = p.id
                  WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
@@ -466,35 +519,30 @@ pub(crate) async fn prepare_checkout_items(
             .unwrap_or(None);
 
             match info_server {
-                Some((harga_db, nama_db, stok_db)) => {
+                Some((harga_db, nama_db, stok_bebas)) => {
                     if verify_stock && matches!(tipe_item.as_str(), "barang" | "rental") {
                         let req_qty = stock_requirements.entry(pid).or_insert(0);
-                        *req_qty += it.jumlah;
-                        if stok_db < *req_qty {
+                        *req_qty = req_qty.checked_add(it.jumlah).ok_or_else(|| {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                "Jumlah total item melebihi batas maksimum.".to_string(),
+                            )
+                        })?;
+                        if stok_bebas < *req_qty {
                             return Err((
                                 StatusCode::BAD_REQUEST,
                                 format!(
-                                    "Gagal: Stok untuk produk '{}' (#{}) tidak mencukupi (tersedia: {}, diminta: {}).",
-                                    nama_db, pid, stok_db, *req_qty
+                                    "Gagal: Stok bebas untuk produk '{}' (#{}) tidak mencukupi (tersedia: {}, diminta: {}).",
+                                    nama_db, pid, stok_bebas, *req_qty
                                 ),
                             ));
                         }
                     }
 
-                    let harga_satuan = match it.harga_satuan {
-                        Some(custom_h) if custom_h >= 0.0 => {
-                            rust_decimal::Decimal::from_f64_retain(custom_h).unwrap_or(harga_db)
-                        }
-                        Some(_) => {
-                            return Err((
-                                StatusCode::BAD_REQUEST,
-                                "Harga satuan tidak boleh negatif.".to_string(),
-                            ));
-                        }
-                        None => harga_db,
-                    };
+                    // Untuk produk katalog (produk_id valid), harga selalu mengikuti master DB untuk mencegah price tampering.
+                    // Potongan harga resmi diberikan melalui kolom `diskon` / `diskon_nominal`.
                     let nama_item = it.nama.clone().unwrap_or(nama_db);
-                    (harga_satuan, nama_item)
+                    (harga_db, nama_item)
                 }
                 None => {
                     return Err((
@@ -508,15 +556,7 @@ pub(crate) async fn prepare_checkout_items(
             }
         } else {
             let h = match it.harga_satuan {
-                Some(h) if h >= 0.0 => {
-                    rust_decimal::Decimal::from_f64_retain(h).unwrap_or_default()
-                }
-                Some(_) => {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        "Harga satuan tidak boleh negatif.".to_string(),
-                    ));
-                }
+                Some(h) => parse_non_negative_decimal(h, "Harga satuan")?,
                 None => rust_decimal::Decimal::ZERO,
             };
             let n = it
@@ -527,14 +567,8 @@ pub(crate) async fn prepare_checkout_items(
         };
 
         let diskon_item = match it.diskon {
-            Some(d) if d >= 0.0 => d,
-            Some(_) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Diskon item tidak boleh negatif.".to_string(),
-                ));
-            }
-            None => 0.0,
+            Some(d) => parse_non_negative_decimal(d, "Diskon item")?,
+            None => rust_decimal::Decimal::ZERO,
         };
 
         mapped_items.push(serde_json::json!({
@@ -552,17 +586,10 @@ pub(crate) async fn prepare_checkout_items(
 
     let items_json = serde_json::Value::Array(mapped_items);
 
-    let diskon_val = match diskon_nominal {
-        Some(d) if d >= 0.0 => d,
-        Some(_) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Diskon transaksi tidak boleh negatif.".to_string(),
-            ));
-        }
-        None => 0.0,
+    let diskon_dec = match diskon_nominal {
+        Some(d) => parse_non_negative_decimal(d, "Diskon transaksi")?,
+        None => rust_decimal::Decimal::ZERO,
     };
-    let diskon_dec = rust_decimal::Decimal::from_f64_retain(diskon_val).unwrap_or_default();
 
     let total_cek: rust_decimal::Decimal =
         sqlx::query_scalar("SELECT fn_hitung_total_belanja($1::jsonb, $2::numeric)")
@@ -599,6 +626,10 @@ pub async fn checkout_pos(
     claims: Claims,
     Json(payload): Json<CheckoutRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "kasir"]) {
+        return err;
+    }
+
     let owner_id = claims.owner_id;
     let user_id = claims.user_id;
     let _kasir_nama = claims.sub.clone();
@@ -635,7 +666,7 @@ pub async fn checkout_pos(
         payload.unit_id,
         &payload.items,
         payload.diskon_nominal,
-        false,
+        true,
     )
     .await
     {
@@ -1213,9 +1244,18 @@ pub async fn refund_transaksi(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-        let (unit_id, total_dec, status): (i32, rust_decimal::Decimal, String) = sqlx::query_as(
-            "SELECT t.unit_id, t.total, t.status FROM transactions t
-                 WHERE t.id = $1 FOR UPDATE",
+        let (unit_id, total_dec, status, metode_bayar, trx_tanggal, trx_periode): (
+            i32,
+            rust_decimal::Decimal,
+            String,
+            String,
+            chrono::NaiveDateTime,
+            String,
+        ) = sqlx::query_as(
+            "SELECT t.unit_id, t.total, t.status, t.metode_bayar, t.tanggal,
+                    to_char(COALESCE(t.tanggal, now()), 'YYYY-MM')
+             FROM transactions t
+             WHERE t.id = $1 FOR UPDATE",
         )
         .bind(id as i32)
         .fetch_one(&mut *tx)
@@ -1504,6 +1544,22 @@ pub async fn refund_transaksi(
                 }
             }
 
+            if payload.void && item_type.eq_ignore_ascii_case("rental") {
+                sqlx::query(
+                    "UPDATE rental_service_orders
+                     SET status = 'cancelled', actual_end_time = now()
+                     WHERE trx_id = $1
+                       AND order_type = 'rental'
+                       AND status IN ('active', 'overdue')
+                       AND ($2::INT IS NULL OR product_id = $2)",
+                )
+                .bind(id as i32)
+                .bind(product_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+
             refund_items.push(RefundItemModel {
                 transaction_item_id: item_id as i64,
                 product_id: product_id.map(|v| v as i64),
@@ -1513,6 +1569,40 @@ pub async fn refund_transaksi(
                 jumlah: nilai.to_f64().unwrap_or_default(),
             });
         }
+
+        // Kurangi omzet bulan berjalan unit usaha bila masih dalam periode bulan yang sama
+        sqlx::query(
+            "UPDATE business_units
+             SET pendapatan_bulan_ini = GREATEST(COALESCE(pendapatan_bulan_ini, 0) - $1, 0)
+             WHERE id = $2 AND COALESCE(periode_omzet, '') = $3",
+        )
+        .bind(total_refund)
+        .bind(unit_id)
+        .bind(&trx_periode)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        // Sesuaikan counter penjualan shift kasir aktif jika transaksi berasal dari shift yang masih terbuka
+        let metode_lower = metode_bayar.to_lowercase();
+        let is_tunai = metode_lower.contains("tunai") || metode_lower.contains("cash");
+        sqlx::query(
+            "UPDATE cashier_shifts
+             SET total_penjualan_tunai = GREATEST(
+                     total_penjualan_tunai - CASE WHEN $2 THEN $1 ELSE 0 END, 0
+                 ),
+                 total_penjualan_non_tunai = GREATEST(
+                     total_penjualan_non_tunai - CASE WHEN NOT $2 THEN $1 ELSE 0 END, 0
+                 )
+             WHERE unit_id = $3 AND status = 'open' AND waktu_buka <= $4",
+        )
+        .bind(total_refund)
+        .bind(is_tunai)
+        .bind(unit_id)
+        .bind(trx_tanggal)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         sqlx::query(
             "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail)
@@ -1658,7 +1748,31 @@ pub async fn create_transaksi_manual(
         JenisTransaksi::Pemasukan => "masuk",
         JenisTransaksi::Pengeluaran => "keluar",
     };
-    let jumlah_dec = rust_decimal::Decimal::from_f64_retain(payload.jumlah).unwrap_or_default();
+    let jumlah_dec = match parse_non_negative_decimal(payload.jumlah, "Nominal transaksi") {
+        Ok(d) if d > rust_decimal::Decimal::ZERO => d,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::<TransaksiModel> {
+                    status: "error".to_string(),
+                    message: "Nominal transaksi harus lebih besar dari nol.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<TransaksiModel> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
 
     let mut tx = match state.db.begin().await {
         Ok(t) => t,
@@ -1941,6 +2055,9 @@ pub async fn return_rental(
     claims: Claims,
     Json(payload): Json<ReturnRentalRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "kasir"]) {
+        return err;
+    }
     let owner_id = claims.owner_id;
 
     // Ambil order beserta status, unit, produk, dan qty untuk restore stok
@@ -1990,18 +2107,20 @@ pub async fn return_rental(
     }
 
     let penalty = payload.penalty_fee.unwrap_or(0.0);
-    if penalty < 0.0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: "Denda tidak boleh negatif.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
-    }
-    let penalty_dec = rust_decimal::Decimal::from_f64_retain(penalty).unwrap_or_default();
+    let penalty_dec = match parse_non_negative_decimal(penalty, "Denda") {
+        Ok(d) => d,
+        Err((status, msg)) => {
+            return (
+                status,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: msg,
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
     let qty_restore = qty.max(1);
 
     // Proses atomik: ubah status, pulihkan stok inventori, dan catat mutasi masuk.
@@ -2157,13 +2276,23 @@ pub async fn update_service_status(
     claims: Claims,
     Json(payload): Json<UpdateServiceStatusRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "kasir"]) {
+        return err;
+    }
     let owner_id = claims.owner_id;
 
-    let order_unit: Option<i64> = sqlx::query_scalar(
-        "SELECT o.unit_id::bigint FROM rental_service_orders o JOIN business_units u ON u.id = o.unit_id
-         WHERE o.id = $1 AND u.owner_id = $2 AND o.order_type = 'service'"
-    ).bind(payload.order_id).bind(owner_id).fetch_optional(&state.db).await.unwrap_or(None);
-    let Some(order_unit) = order_unit else {
+    let order_row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT o.unit_id::bigint, o.status
+         FROM rental_service_orders o
+         JOIN business_units u ON u.id = o.unit_id
+         WHERE o.id = $1 AND u.owner_id = $2 AND o.order_type = 'service'",
+    )
+    .bind(payload.order_id)
+    .bind(owner_id)
+    .fetch_optional(&state.db)
+    .await
+    .unwrap_or(None);
+    let Some((order_unit, current_status)) = order_row else {
         return (
             StatusCode::NOT_FOUND,
             Json(ApiResponse::<()> {
@@ -2176,6 +2305,21 @@ pub async fn update_service_status(
     };
     if let Err(err) = ensure_unit_access(&state, &claims, order_unit).await {
         return err;
+    }
+
+    if matches!(current_status.as_str(), "completed" | "cancelled") {
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<()> {
+                status: "error".to_string(),
+                message: format!(
+                    "Status layanan jasa sudah '{}' dan tidak dapat diubah lagi.",
+                    current_status
+                ),
+                data: None,
+            }),
+        )
+            .into_response();
     }
 
     let valid_status = ["queued", "in_progress", "ready", "completed", "cancelled"];
@@ -2316,5 +2460,19 @@ mod refund_tests {
         assert_eq!(sama, vec![dec("10.00"), dec("20.00")]);
 
         assert!(distribusi_void(Vec::new(), dec("5")).is_empty());
+    }
+
+    #[test]
+    fn parse_non_negative_decimal_rejects_overflow_and_non_finite() {
+        use super::parse_non_negative_decimal;
+        assert!(parse_non_negative_decimal(1e30, "Harga").is_err());
+        assert!(parse_non_negative_decimal(1e12, "Harga").is_err());
+        assert!(parse_non_negative_decimal(-1.0, "Harga").is_err());
+        assert!(parse_non_negative_decimal(f64::NAN, "Harga").is_err());
+        assert!(parse_non_negative_decimal(f64::INFINITY, "Harga").is_err());
+        assert_eq!(
+            parse_non_negative_decimal(25_000.5, "Harga").unwrap(),
+            dec("25000.50")
+        );
     }
 }

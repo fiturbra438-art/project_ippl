@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::auth::ensure_unit_access;
+use crate::auth::{ensure_roles, ensure_unit_access};
 use crate::models::Claims;
 use crate::schemas::{ApiResponse, ChatAiRequest, ChatAiResponse, ResolveAnomaliRequest};
 use crate::state::AppState;
@@ -89,6 +89,9 @@ pub async fn chat_ai(
     claims: Claims,
     Json(payload): Json<ChatAiRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     let raw_msg = payload
         .message
         .or(payload.pesan)
@@ -126,33 +129,30 @@ pub async fn chat_ai(
             .into_response();
     };
 
-    let Some(sisa_kuota) = sqlx::query_scalar::<_, i32>(
-        "UPDATE users SET sisa_kuota_ai = COALESCE(sisa_kuota_ai, 250) - 1
-         WHERE id = $1 AND COALESCE(sisa_kuota_ai, 250) > 0
-         RETURNING sisa_kuota_ai",
-    )
-    .bind(uid)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten() else {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse::<ChatAiResponse> {
-                status: "error".to_string(),
-                message: "Kuota pertanyaan AI Anda telah habis.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi chat AI: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<ChatAiResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal memproses permintaan chat AI.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
     };
 
-    let session_id: i32 = if let Some(cid) = payload.conversation_id {
+    // Validasi keberadaan conversation_id SEBELUM memotong kuota agar 404 tidak membakar kuota
+    let existing_session_id: Option<i32> = if let Some(cid) = payload.conversation_id {
         let existing: Option<i32> =
             sqlx::query_scalar("SELECT id FROM chat_sessions WHERE id = $1 AND owner_id = $2")
                 .bind(cid as i32)
                 .bind(owner_id as i32)
-                .fetch_optional(&state.db)
+                .fetch_optional(&mut *tx)
                 .await
                 .ok()
                 .flatten();
@@ -167,6 +167,33 @@ pub async fn chat_ai(
             )
                 .into_response();
         };
+        Some(found_id)
+    } else {
+        None
+    };
+
+    let Some(sisa_kuota) = sqlx::query_scalar::<_, i32>(
+        "UPDATE users SET sisa_kuota_ai = COALESCE(sisa_kuota_ai, 250) - 1
+         WHERE id = $1 AND COALESCE(sisa_kuota_ai, 250) > 0
+         RETURNING sisa_kuota_ai",
+    )
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten() else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<ChatAiResponse> {
+                status: "error".to_string(),
+                message: "Kuota pertanyaan AI Anda telah habis.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    };
+
+    let session_id: i32 = if let Some(found_id) = existing_session_id {
         found_id
     } else {
         let title: String = raw_msg.chars().take(120).collect();
@@ -175,7 +202,7 @@ pub async fn chat_ai(
         )
         .bind(owner_id as i32)
         .bind(&title)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await
         {
             Ok(id) => id,
@@ -194,6 +221,20 @@ pub async fn chat_ai(
             }
         }
     };
+
+    if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit reservasi kuota chat AI: {}", e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<ChatAiResponse> {
+                status: "error".to_string(),
+                message: "Gagal memproses sesi chat AI.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
 
     let nama_bisnis = nama_opt.unwrap_or_else(|| "Grup Bisnis".to_string());
     let total_usaha: i64 =
@@ -373,6 +414,9 @@ pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     let rows = sqlx::query_as::<_, (i32, String, chrono::NaiveDateTime)>(
         "SELECT id, title, waktu_mulai FROM chat_sessions WHERE owner_id = $1 ORDER BY id DESC LIMIT 100",
     )
@@ -408,6 +452,9 @@ pub async fn list_messages(
     claims: Claims,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     let owned: Option<i32> =
         sqlx::query_scalar("SELECT id FROM chat_sessions WHERE id = $1 AND owner_id = $2")
             .bind(id as i32)
@@ -895,6 +942,9 @@ pub async fn get_reallocation(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     let rows = sqlx::query_as::<
         _,
         (
@@ -969,8 +1019,8 @@ pub async fn get_reallocation(
             .iter()
             .filter(|u| u.avg_daily > 0.0 && u.days_cover < 7.0)
             .collect();
-        surplus.sort_by(|a, b| b.days_cover.partial_cmp(&a.days_cover).unwrap());
-        deficit.sort_by(|a, b| a.days_cover.partial_cmp(&b.days_cover).unwrap());
+        surplus.sort_by(|a, b| b.days_cover.total_cmp(&a.days_cover));
+        deficit.sort_by(|a, b| a.days_cover.total_cmp(&b.days_cover));
 
         if let (Some(sup), Some(def)) = (surplus.first(), deficit.first()) {
             if sup.unit_id != def.unit_id {
@@ -1131,6 +1181,9 @@ pub async fn what_if(
     claims: Claims,
     Json(payload): Json<WhatIfPayload>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     if payload.unit_sumber_id == payload.unit_tujuan_id {
         return (
             StatusCode::BAD_REQUEST,

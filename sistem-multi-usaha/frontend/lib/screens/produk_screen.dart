@@ -117,6 +117,7 @@ class _ProdukScreenState extends State<ProdukScreen> {
       children: [
         Expanded(
           child: TextField(
+            controller: _searchCtrl,
             onChanged: provider.setSearchQuery,
             decoration: InputDecoration(
               hintText: 'Cari SKU atau nama produk...',
@@ -135,7 +136,10 @@ class _ProdukScreenState extends State<ProdukScreen> {
           decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.cardBorder)),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<int>(
-              value: provider.selectedUnitFilter,
+              value: (provider.selectedUnitFilter == 0 ||
+                      units.any((unit) => unit.id == provider.selectedUnitFilter))
+                  ? provider.selectedUnitFilter
+                  : 0,
               items: [
                 const DropdownMenuItem(value: 0, child: Text('Semua Unit Usaha')),
                 ...units.map((unit) => DropdownMenuItem(
@@ -369,13 +373,14 @@ class _ProdukScreenState extends State<ProdukScreen> {
   }
 
   void _showTambahProdukDialog(BuildContext context) {
+    final units = context.read<UsahaProvider>().daftarUsaha;
+    if (units.isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
     final namaCtrl = TextEditingController();
     final skuCtrl = TextEditingController();
     final beliCtrl = TextEditingController();
     final jualCtrl = TextEditingController();
     final stokCtrl = TextEditingController();
-    final units = context.read<UsahaProvider>().daftarUsaha;
-    if (units.isEmpty) return;
     final selectedFilter = context.read<ProdukProvider>().selectedUnitFilter;
     final unit = units.firstWhere(
       (item) => item.id == selectedFilter,
@@ -431,9 +436,9 @@ class _ProdukScreenState extends State<ProdukScreen> {
                   .read<ProdukProvider>()
                   .simpanProdukKeBackend(product);
               if (!ctx.mounted) return;
-              if (success) Navigator.pop(ctx);
               final provider = context.read<ProdukProvider>();
-              ScaffoldMessenger.of(context).showSnackBar(
+              if (success) Navigator.pop(ctx);
+              messenger.showSnackBar(
                 SnackBar(
                   content: Text(
                     success
@@ -447,7 +452,13 @@ class _ProdukScreenState extends State<ProdukScreen> {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      namaCtrl.dispose();
+      skuCtrl.dispose();
+      beliCtrl.dispose();
+      jualCtrl.dispose();
+      stokCtrl.dispose();
+    });
   }
 
   Future<void> _adjustStock(

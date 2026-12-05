@@ -285,9 +285,9 @@ pub async fn get_laporan_keuangan(
         "SELECT t.total, t.metode_bayar,
                 COALESCE((SELECT SUM(ti.harga_satuan * ti.qty)
                           FROM transaction_items ti WHERE ti.trx_id = t.id), t.total),
-                COALESCE((SELECT SUM(p.harga_beli * ti.qty)
+                COALESCE((SELECT SUM(COALESCE(NULLIF(ti.harga_beli_saat_transaksi, 0), p.harga_beli, 0) * ti.qty)
                           FROM transaction_items ti
-                          JOIN products p ON p.id = ti.product_id
+                          LEFT JOIN products p ON p.id = ti.product_id
                           WHERE ti.trx_id = t.id AND ti.item_type = 'barang'), 0)
          FROM transactions t
          JOIN business_units u ON u.id = t.unit_id
@@ -312,15 +312,17 @@ pub async fn get_laporan_keuangan(
     let rows = match rows {
         Ok(rows) => rows,
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengambil transaksi laporan: {}", error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<LaporanKeuanganResponse> {
                     status: "error".to_string(),
-                    message: format!("Gagal mengambil transaksi laporan: {error}"),
+                    message: "Gagal memuat transaksi laporan keuangan.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
     let cash_rows = sqlx::query_as::<_, (String, String, rust_decimal::Decimal)>(
@@ -344,15 +346,17 @@ pub async fn get_laporan_keuangan(
     let cash_rows = match cash_rows {
         Ok(rows) => rows,
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengambil arus kas laporan: {}", error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<LaporanKeuanganResponse> {
                     status: "error".to_string(),
-                    message: format!("Gagal mengambil arus kas laporan: {error}"),
+                    message: "Gagal memuat data arus kas laporan.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
     let refund_rows = sqlx::query_as::<_, (rust_decimal::Decimal, rust_decimal::Decimal)>(
@@ -398,15 +402,17 @@ pub async fn get_laporan_keuangan(
             refund_hpp.to_f64().unwrap_or_default(),
         ),
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengambil data refund laporan: {}", error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<LaporanKeuanganResponse> {
                     status: "error".to_string(),
-                    message: format!("Gagal mengambil data refund laporan: {error}"),
+                    message: "Gagal memuat data refund laporan.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
 

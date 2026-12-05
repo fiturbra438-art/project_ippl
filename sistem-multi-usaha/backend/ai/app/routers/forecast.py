@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.ai import ApiResponse
-from app.security import Claims, ensure_unit_access, get_claims
+from app.security import Claims, ensure_roles, ensure_unit_access, get_claims
 from app.services.forecasting import (
     generate_forecast,
     generate_product_forecast,
@@ -60,6 +60,7 @@ def get_reallocation(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
+    ensure_roles(claims, ("owner", "manager", "auditor"))
     data = generate_reallocation(db, claims.owner_id)
     return ApiResponse(
         status="success",

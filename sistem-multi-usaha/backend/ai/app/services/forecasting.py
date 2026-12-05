@@ -272,7 +272,7 @@ def generate_reallocation(db: Session, owner_id: int) -> list[dict]:
                    p.harga_beli::float AS harga_beli,
                    i.unit_id,
                    b.nama AS nama_unit,
-                   i.qty,
+                   GREATEST(i.qty - COALESCE(i.reserved_qty, 0), 0) AS qty,
                    i.min_stock,
                    COALESCE(s.qty_30d, 0)::float AS qty_30d
             FROM inventories i
@@ -333,54 +333,66 @@ def generate_reallocation(db: Session, owner_id: int) -> list[dict]:
         deficit_units.sort(key=lambda u: u["days_cover"])
 
         for surplus in surplus_units:
-            if not deficit_units:
-                break
-            deficit = deficit_units[0]
-            if surplus["unit_id"] == deficit["unit_id"]:
-                continue
+            idx = 0
+            while idx < len(deficit_units):
+                deficit = deficit_units[idx]
+                if surplus["unit_id"] == deficit["unit_id"]:
+                    idx += 1
+                    continue
 
-            surplus_qty = max(
-                0,
-                int((surplus["days_cover"] - 30) * surplus["avg_daily"]),
-            )
-            deficit_qty = max(
-                0,
-                int((7 - deficit["days_cover"]) * deficit["avg_daily"]),
-            )
-            movable = min(surplus_qty, deficit_qty)
-            movable = min(movable, max(0, surplus["qty"] - surplus["min_stock"]))
-            if movable < 1:
-                continue
+                surplus_qty = max(
+                    0,
+                    int((surplus["days_cover"] - 30) * surplus["avg_daily"]),
+                )
+                deficit_qty = max(
+                    0,
+                    int((7 - deficit["days_cover"]) * deficit["avg_daily"]),
+                )
+                movable = min(surplus_qty, deficit_qty)
+                movable = min(movable, max(0, surplus["qty"] - surplus["min_stock"]))
+                if movable < 1:
+                    if surplus_qty < 1 or (surplus["qty"] - surplus["min_stock"]) < 1:
+                        break
+                    idx += 1
+                    continue
 
-            recommendations.append(
-                {
-                    "id": next_id,
-                    "product_id": product_id,
-                    "nama_produk": surplus["nama_produk"],
-                    "unit_sumber_id": surplus["unit_id"],
-                    "unit_sumber": surplus["nama_unit"],
-                    "unit_tujuan_id": deficit["unit_id"],
-                    "unit_tujuan": deficit["nama_unit"],
-                    "jumlah_pindah": movable,
-                    "alasan_ai": (
-                        f"Stok di {surplus['nama_unit']} cukup untuk "
-                        f"{surplus['days_cover']:.0f} hari, sedangkan "
-                        f"{deficit['nama_unit']} hanya {deficit['days_cover']:.1f} hari. "
-                        f"Pindahkan {movable} unit untuk mencegah stockout."
-                    ),
-                    "estimasi_hemat_biaya": round(movable * surplus["harga_beli"], 2),
-                }
-            )
-            next_id += 1
+                recommendations.append(
+                    {
+                        "id": next_id,
+                        "product_id": product_id,
+                        "nama_produk": surplus["nama_produk"],
+                        "unit_sumber_id": surplus["unit_id"],
+                        "unit_sumber": surplus["nama_unit"],
+                        "unit_tujuan_id": deficit["unit_id"],
+                        "unit_tujuan": deficit["nama_unit"],
+                        "jumlah_pindah": movable,
+                        "alasan_ai": (
+                            f"Stok di {surplus['nama_unit']} cukup untuk "
+                            f"{surplus['days_cover']:.0f} hari, sedangkan "
+                            f"{deficit['nama_unit']} hanya {deficit['days_cover']:.1f} hari. "
+                            f"Pindahkan {movable} unit untuk mencegah stockout."
+                        ),
+                        "estimasi_hemat_biaya": round(movable * surplus["harga_beli"], 2),
+                    }
+                )
+                next_id += 1
 
-            deficit["qty"] += movable
-            deficit["days_cover"] = (
-                deficit["qty"] / deficit["avg_daily"]
-                if deficit["avg_daily"] > 0
-                else 0.0
-            )
-            if deficit["days_cover"] >= 7:
-                deficit_units.pop(0)
+                surplus["qty"] -= movable
+                surplus["days_cover"] = (
+                    surplus["qty"] / surplus["avg_daily"]
+                    if surplus["avg_daily"] > 0
+                    else 0.0
+                )
+                deficit["qty"] += movable
+                deficit["days_cover"] = (
+                    deficit["qty"] / deficit["avg_daily"]
+                    if deficit["avg_daily"] > 0
+                    else 0.0
+                )
+                if deficit["days_cover"] >= 7:
+                    deficit_units.pop(idx)
+                else:
+                    idx += 1
 
     recommendations.sort(key=lambda item: item["estimasi_hemat_biaya"], reverse=True)
     return recommendations

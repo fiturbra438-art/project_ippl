@@ -4,10 +4,10 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use bcrypt::hash;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use crate::auth::ensure_roles;
+use crate::auth::{ensure_roles, ensure_unit_access, hash_password_async};
 use crate::models::{AuditLogModel, Claims, KaryawanAccount, PeranPengguna};
 use crate::schemas::{ApiResponse, CreateKaryawanRequest, UpdateKaryawanRequest};
 use crate::state::AppState;
@@ -32,32 +32,80 @@ pub async fn list_karyawan(
     .fetch_all(&state.db)
     .await;
 
-    let mut hasil: Vec<KaryawanAccount> = Vec::new();
-    if let Ok(users) = rows {
-        for u in users {
-            let unit_ids: Vec<i64> =
-                sqlx::query_scalar("SELECT unit_id FROM user_units WHERE user_id = $1")
-                    .bind(u.0)
-                    .fetch_all(&state.db)
-                    .await
-                    .unwrap_or_default();
-
-            hasil.push(KaryawanAccount {
-                id: u.0 as i64,
-                owner_id: u.1.map(|oid| oid as i64).unwrap_or(owner_id),
-                nama: u.2,
-                email: u.3,
-                password_hash: u.4,
-                peran: match u.5.as_str() {
-                    "manager" => PeranPengguna::Manager,
-                    "kasir" => PeranPengguna::Kasir,
-                    "admin_gudang" => PeranPengguna::AdminGudang,
-                    _ => PeranPengguna::Auditor,
-                },
-                unit_akses_ids: unit_ids,
-                is_active: u.6,
-            });
+    let users = match rows {
+        Ok(u) => u,
+        Err(err) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memuat daftar karyawan owner #{}: {}", owner_id, err);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<Vec<KaryawanAccount>> {
+                    status: "error".to_string(),
+                    message: "Gagal memuat daftar karyawan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
         }
+    };
+
+    let user_ids: Vec<i32> = users.iter().map(|u| u.0).collect();
+    let mut units_by_user: HashMap<i32, Vec<i64>> = HashMap::new();
+    if !user_ids.is_empty() {
+        let unit_rows: Vec<(i32, i64)> = match sqlx::query_as(
+            "SELECT user_id, unit_id::bigint
+             FROM user_units
+             WHERE user_id = ANY($1)
+             ORDER BY user_id ASC, unit_id ASC",
+        )
+        .bind(&user_ids)
+        .fetch_all(&state.db)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                state.metrics.inc_db_error();
+                tracing::error!(
+                    "Gagal memuat unit_akses_ids karyawan owner #{}: {}",
+                    owner_id,
+                    err
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<Vec<KaryawanAccount>> {
+                        status: "error".to_string(),
+                        message: "Gagal memuat hak akses unit karyawan.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+        };
+
+        for (uid, unit_id) in unit_rows {
+            units_by_user.entry(uid).or_default().push(unit_id);
+        }
+    }
+
+    let mut hasil: Vec<KaryawanAccount> = Vec::with_capacity(users.len());
+    for u in users {
+        let unit_ids = units_by_user.remove(&u.0).unwrap_or_default();
+
+        hasil.push(KaryawanAccount {
+            id: u.0 as i64,
+            owner_id: u.1.map(|oid| oid as i64).unwrap_or(owner_id),
+            nama: u.2,
+            email: u.3,
+            password_hash: u.4,
+            peran: match u.5.as_str() {
+                "manager" => PeranPengguna::Manager,
+                "kasir" => PeranPengguna::Kasir,
+                "admin_gudang" => PeranPengguna::AdminGudang,
+                _ => PeranPengguna::Auditor,
+            },
+            unit_akses_ids: unit_ids,
+            is_active: u.6,
+        });
     }
 
     (
@@ -74,6 +122,53 @@ pub async fn list_karyawan(
         .into_response()
 }
 
+#[allow(clippy::result_large_err)]
+async fn ensure_manager_target_in_scope(
+    state: &AppState,
+    claims: &Claims,
+    target_user_id: i64,
+) -> Result<(), axum::response::Response> {
+    if claims.role != "manager" {
+        return Ok(());
+    }
+    let target_units: Vec<i64> = sqlx::query_scalar(
+        "SELECT unit_id::bigint FROM user_units WHERE user_id = $1",
+    )
+    .bind(target_user_id as i32)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| {
+        state.metrics.inc_db_error();
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiResponse::<()> {
+                status: "error".to_string(),
+                message: "Gagal memverifikasi cakupan unit karyawan.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response()
+    })?;
+
+    if target_units.is_empty() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<()> {
+                status: "error".to_string(),
+                message: "Manager tidak berwenang mengelola karyawan tanpa penugasan unit."
+                    .to_string(),
+                data: None,
+            }),
+        )
+            .into_response());
+    }
+
+    for uid in target_units {
+        ensure_unit_access(state, claims, uid).await?;
+    }
+    Ok(())
+}
+
 // 2. TAMBAH KARYAWAN (Tersimpan Permanen ke PostgreSQL `users` & `user_units`)
 pub async fn create_karyawan(
     State(state): State<Arc<AppState>>,
@@ -85,6 +180,18 @@ pub async fn create_karyawan(
     }
     let owner_id = claims.owner_id;
     let aktor_nama = claims.sub.clone();
+
+    if matches!(payload.peran, PeranPengguna::Owner) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<KaryawanAccount> {
+                status: "error".to_string(),
+                message: "Tidak dapat membuat akun karyawan dengan peran Owner.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
 
     if claims.role == "manager" && matches!(payload.peran, PeranPengguna::Manager) {
         return (
@@ -98,7 +205,15 @@ pub async fn create_karyawan(
             .into_response();
     }
 
-    if payload.password.len() < 10 || payload.unit_akses_ids.is_empty() {
+    let unique_unit_ids: Vec<i64> = payload
+        .unit_akses_ids
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    if payload.password.len() < 10 || unique_unit_ids.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse::<KaryawanAccount> {
@@ -110,7 +225,7 @@ pub async fn create_karyawan(
         )
             .into_response();
     }
-    let password_hash = match hash(&payload.password, 12) {
+    let password_hash = match hash_password_async(payload.password.clone()).await {
         Ok(h) => h,
         Err(e) => {
             tracing::error!("Gagal mengenkripsi password karyawan: {}", e);
@@ -126,25 +241,9 @@ pub async fn create_karyawan(
         }
     };
 
-    for uid in &payload.unit_akses_ids {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM business_units WHERE id = $1 AND owner_id = $2)",
-        )
-        .bind(*uid as i32)
-        .bind(owner_id as i32)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(false);
-        if !valid {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ApiResponse::<KaryawanAccount> {
-                    status: "error".to_string(),
-                    message: "Unit akses bukan milik bisnis Anda.".to_string(),
-                    data: None,
-                }),
-            )
-                .into_response();
+    for uid in &unique_unit_ids {
+        if let Err(err) = ensure_unit_access(&state, &claims, *uid).await {
+            return err;
         }
     }
     let role_str = match payload.peran {
@@ -152,7 +251,7 @@ pub async fn create_karyawan(
         PeranPengguna::Kasir => "kasir",
         PeranPengguna::AdminGudang => "admin_gudang",
         PeranPengguna::Auditor => "auditor",
-        _ => "karyawan",
+        PeranPengguna::Owner => unreachable!(),
     };
 
     let user_row: Result<(i32,), sqlx::Error> = sqlx::query_as(
@@ -185,7 +284,7 @@ pub async fn create_karyawan(
     };
 
     // Hubungkan karyawan ke unit usaha di tabel `user_units`
-    for uid in &payload.unit_akses_ids {
+    for uid in &unique_unit_ids {
         let _ = sqlx::query("INSERT INTO user_units (user_id, unit_id) VALUES ($1, $2)")
             .bind(user_id)
             .bind(*uid as i32)
@@ -196,10 +295,11 @@ pub async fn create_karyawan(
     // Catat Audit Trail
     let _ = sqlx::query(
         "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail, waktu)
-         VALUES ($1, $2, 'owner', 'Daftarkan Karyawan', 'Pengguna', $3, $4, now())",
+         VALUES ($1, $2, $3, 'Daftarkan Karyawan', 'Pengguna', $4, $5, now())",
     )
     .bind(owner_id as i32)
     .bind(&aktor_nama)
+    .bind(&claims.role)
     .bind(&payload.nama)
     .bind(format!(
         "Membuat akun karyawan {} sebagai {}",
@@ -215,7 +315,7 @@ pub async fn create_karyawan(
         email: payload.email,
         password_hash,
         peran: payload.peran,
-        unit_akses_ids: payload.unit_akses_ids,
+        unit_akses_ids: unique_unit_ids,
         is_active: true,
     };
 
@@ -278,7 +378,21 @@ pub async fn update_karyawan(
             .into_response();
     };
 
-    // Manager tidak boleh mengubah sesama Manager dan tidak boleh mengangkat user menjadi Manager
+    if let Some(peran) = &payload.peran {
+        if matches!(peran, PeranPengguna::Owner) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Tidak dapat mengubah peran karyawan menjadi Owner.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    // Manager tidak boleh mengubah sesama Manager, mengangkat Manager, atau mengelola karyawan cabang lain
     if claims.role == "manager" {
         if target_role == "manager" {
             return (
@@ -305,9 +419,20 @@ pub async fn update_karyawan(
                     .into_response();
             }
         }
+        if let Err(err) = ensure_manager_target_in_scope(&state, &claims, id).await {
+            return err;
+        }
     }
 
-    if let Some(unit_ids) = &payload.unit_akses_ids {
+    let normalized_unit_ids: Option<Vec<i64>> = payload.unit_akses_ids.as_ref().map(|ids| {
+        ids.iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    });
+
+    if let Some(unit_ids) = &normalized_unit_ids {
         if unit_ids.is_empty() {
             return (
                 StatusCode::BAD_REQUEST,
@@ -319,24 +444,10 @@ pub async fn update_karyawan(
             )
                 .into_response();
         }
-        let valid_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM business_units WHERE owner_id = $1 AND id = ANY($2)",
-        )
-        .bind(owner_id as i32)
-        .bind(unit_ids.iter().map(|id| *id as i32).collect::<Vec<_>>())
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(-1);
-        if valid_count != unit_ids.len() as i64 {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ApiResponse::<()> {
-                    status: "error".to_string(),
-                    message: "Semua unit akses harus milik bisnis Anda.".to_string(),
-                    data: None,
-                }),
-            )
-                .into_response();
+        for uid in unit_ids {
+            if let Err(err) = ensure_unit_access(&state, &claims, *uid).await {
+                return err;
+            }
         }
     }
     let mut tx = match state.db.begin().await {
@@ -419,7 +530,7 @@ pub async fn update_karyawan(
                 .into_response();
         }
     }
-    if let Some(unit_ids) = &payload.unit_akses_ids {
+    if let Some(unit_ids) = &normalized_unit_ids {
         if let Err(_) = sqlx::query("DELETE FROM user_units WHERE user_id = $1")
             .bind(id as i32)
             .execute(&mut *tx)
@@ -515,16 +626,21 @@ pub async fn delete_karyawan(
             .into_response();
     };
 
-    if claims.role == "manager" && target_role == "manager" {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: "Manager tidak berwenang menghapus sesama Manager.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
+    if claims.role == "manager" {
+        if target_role == "manager" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Manager tidak berwenang menghapus sesama Manager.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+        if let Err(err) = ensure_manager_target_in_scope(&state, &claims, id).await {
+            return err;
+        }
     }
 
     let res = sqlx::query("DELETE FROM users WHERE id = $1 AND role != 'owner' AND owner_id = $2")
@@ -559,15 +675,19 @@ pub async fn delete_karyawan(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: format!("Gagal menghapus karyawan: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal menghapus karyawan #{}: {}", id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal menghapus akun karyawan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -576,6 +696,9 @@ pub async fn list_audit_logs(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+        return err;
+    }
     let owner_id = claims.owner_id;
 
     let rows = sqlx::query_as::<

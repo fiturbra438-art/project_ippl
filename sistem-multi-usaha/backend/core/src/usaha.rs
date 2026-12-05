@@ -167,13 +167,45 @@ pub async fn create_usaha(
             .into_response();
     }
 
-    // Cek kuota tier owner langsung dari PostgreSQL
-    let owner_row: Option<(Option<String>, Option<i32>)> =
-        sqlx::query_as("SELECT tier, kuota_unit_usaha FROM users WHERE id = $1 AND role = 'owner'")
-            .bind(owner_id as i32)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
+    let nama_clean = payload.nama.trim();
+    if nama_clean.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<UsahaModel> {
+                status: "error".to_string(),
+                message: "Nama unit usaha wajib diisi.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    // Kunci baris owner dalam transaksi agar pengecekan kuota bebas TOCTOU race condition
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi create_usaha: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<UsahaModel> {
+                    status: "error".to_string(),
+                    message: "Gagal memproses penambahan unit usaha.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    // Cek kuota tier owner langsung dari PostgreSQL secara terkunci (FOR UPDATE)
+    let owner_row: Option<(Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT tier, kuota_unit_usaha FROM users WHERE id = $1 AND role = 'owner' FOR UPDATE",
+    )
+    .bind(owner_id as i32)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
 
     let (tier_opt, kuota_opt) = match owner_row {
         Some(r) => r,
@@ -200,7 +232,7 @@ pub async fn create_usaha(
     let current_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM business_units WHERE owner_id = $1")
             .bind(owner_id as i32)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *tx)
             .await
             .unwrap_or(0);
 
@@ -228,13 +260,13 @@ pub async fn create_usaha(
          RETURNING id",
     )
     .bind(owner_id as i32)
-    .bind(&payload.nama)
+    .bind(nama_clean)
     .bind(&payload.jenis_usaha)
     .bind(&payload.lokasi)
     .bind(&kategori_norm)
     .bind(true)
     .bind(payload.has_pos.unwrap_or(true))
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await;
 
     let new_id = match row_id {
@@ -252,6 +284,31 @@ pub async fn create_usaha(
                 .into_response();
         }
     };
+
+    // Jika dibuat oleh Manager, otomatis berikan akses user_units ke cabang yang baru dibuatnya
+    if aktor_role == "manager" {
+        let _ = sqlx::query(
+            "INSERT INTO user_units (user_id, unit_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(claims.user_id as i32)
+        .bind(new_id as i32)
+        .execute(&mut *tx)
+        .await;
+    }
+
+    if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit unit usaha baru: {}", e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<UsahaModel> {
+                status: "error".to_string(),
+                message: "Gagal menyelesaikan pembuatan unit usaha.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
 
     let new_usaha = UsahaModel {
         id: new_id,

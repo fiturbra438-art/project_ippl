@@ -22,13 +22,24 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _tabController.addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<AuthProvider>().loadPengguna();
+      if (!mounted) return;
+      final auth = context.read<AuthProvider>();
+      auth.loadPengguna();
+      auth.loadAuditLogs();
     });
+  }
+
+  void _onTabChanged() {
+    if (!_tabController.indexIsChanging && _tabController.index == 1 && mounted) {
+      context.read<AuthProvider>().loadAuditLogs();
+    }
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -202,7 +213,34 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
     final auth = context.watch<AuthProvider>();
     final dateFormat = DateFormat('dd MMM yyyy, HH:mm:ss');
 
-    return ListView.separated(
+    if (auth.auditLogs.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.history_edu_rounded, size: 48, color: AppTheme.textMuted),
+              const SizedBox(height: 12),
+              const Text(
+                'Belum ada catatan audit log.',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => context.read<AuthProvider>().loadAuditLogs(),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Muat Ulang'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => context.read<AuthProvider>().loadAuditLogs(),
+      child: ListView.separated(
       padding: EdgeInsets.symmetric(horizontal: isMobile ? 16 : 32, vertical: 20),
       itemCount: auth.auditLogs.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -256,6 +294,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
           ),
         );
       },
+      ),
     );
   }
 
@@ -304,6 +343,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
   }
 
   void _konfirmasiHapusPengguna(BuildContext context, UserModel u) {
+    final messenger = ScaffoldMessenger.of(context);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -319,7 +359,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
               final ok = await auth.hapusPengguna(u.id);
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
+              messenger.showSnackBar(
                 SnackBar(content: Text(ok ? 'Akses untuk ${u.nama} berhasil dicabut.' : (auth.lastError ?? 'Gagal mencabut akses.'))),
               );
             },
@@ -331,6 +371,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
   }
 
   void _showEditUserDialog(BuildContext context, UserModel user) {
+    final messenger = ScaffoldMessenger.of(context);
     final isManager = context.read<AuthProvider>().currentUser?.role == UserRole.manager;
     final namaCtrl = TextEditingController(text: user.nama);
     UserRole selectedRole = user.role;
@@ -384,9 +425,6 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                         if (val != null) {
                           setState(() {
                             selectedRole = val;
-                            if (selectedRole == UserRole.auditor) {
-                              selectedUnitIds.clear(); // Auditor bisa akses semua
-                            }
                           });
                         }
                       },
@@ -398,14 +436,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   const Text('Karyawan hanya bisa membuka modul, POS, dan data di cabang yang dipilih.', style: TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
                   const SizedBox(height: 10),
 
-                  if (selectedRole == UserRole.auditor)
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(color: AppTheme.lightGreenBg, borderRadius: BorderRadius.circular(8)),
-                      child: const Text('Peran Auditor memiliki izin membaca seluruh laporan unit usaha.', style: TextStyle(fontSize: 12, color: AppTheme.accentGreen)),
-                    )
-                  else
-                    Container(
+                  Container(
                       decoration: BoxDecoration(
                         border: Border.all(color: AppTheme.cardBorder),
                         borderRadius: BorderRadius.circular(10),
@@ -450,30 +481,39 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                 final ok = await auth.updatePenggunaAkses(id: user.id, nama: namaCtrl.text.trim(), role: selectedRole, unitAksesIds: selectedUnitIds, isAktif: isAktif);
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok ? 'Akses dan penempatan berhasil diperbarui.' : (auth.lastError ?? 'Gagal memperbarui akses.'))));
+                messenger.showSnackBar(SnackBar(content: Text(ok ? 'Akses dan penempatan berhasil diperbarui.' : (auth.lastError ?? 'Gagal memperbarui akses.'))));
               },
               child: const Text('Simpan Perubahan'),
             ),
           ],
         ),
       ),
-    );
+    ).whenComplete(namaCtrl.dispose);
   }
 
   void _showTambahUserDialog(BuildContext context) {
     final namaCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
     final passwordCtrl = TextEditingController();
+    final auth = context.read<AuthProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+    final isManager = auth.currentUser?.role == UserRole.manager;
+    final daftarUsaha = context.read<UsahaProvider>().getDaftarUsahaForUser(
+          auth.currentUser?.unitAksesIds ?? const <int>[],
+          !isManager,
+        );
+    final availableRoles = isManager
+        ? const [UserRole.kasir, UserRole.adminGudang, UserRole.auditor]
+        : const [UserRole.manager, UserRole.kasir, UserRole.adminGudang, UserRole.auditor];
     UserRole selectedRole = UserRole.kasir;
-    List<int> selectedUnitIds = [1];
+    final List<int> selectedUnitIds =
+        daftarUsaha.isNotEmpty ? <int>[daftarUsaha.first.id] : <int>[];
     bool obscurePassword = true;
-
-    final daftarUsaha = context.read<UsahaProvider>().rawDaftarUsaha;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Tambah Karyawan & Tentukan Posisi', style: TextStyle(fontWeight: FontWeight.bold)),
           content: SizedBox(
@@ -495,19 +535,19 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         icon: Icon(obscurePassword ? Icons.visibility_off_rounded : Icons.visibility_rounded),
-                        onPressed: () => setState(() => obscurePassword = !obscurePassword),
+                        onPressed: () => setDialogState(() => obscurePassword = !obscurePassword),
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<UserRole>(
-                    value: selectedRole,
+                    value: availableRoles.contains(selectedRole) ? selectedRole : UserRole.kasir,
                     decoration: const InputDecoration(labelText: 'Posisi / Jabatan *', border: OutlineInputBorder()),
-                    items: [UserRole.manager, UserRole.kasir, UserRole.adminGudang, UserRole.auditor]
+                    items: availableRoles
                         .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
                         .toList(),
                     onChanged: (val) {
-                      if (val != null) setState(() => selectedRole = val);
+                      if (val != null) setDialogState(() => selectedRole = val);
                     },
                   ),
                   const SizedBox(height: 16),
@@ -528,7 +568,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                           value: isChecked,
                           activeColor: AppTheme.primaryBlue,
                           onChanged: (val) {
-                            setState(() {
+                            setDialogState(() {
                               if (val == true) {
                                 selectedUnitIds.add(usaha.id);
                               } else {
@@ -550,7 +590,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
               onPressed: () async {
                 if (namaCtrl.text.isNotEmpty && emailCtrl.text.isNotEmpty && passwordCtrl.text.isNotEmpty) {
                   if (passwordCtrl.text.length < 10) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       const SnackBar(
                         backgroundColor: Color(0xFFDC2626),
                         content: Text('Password minimal 10 karakter!'),
@@ -559,7 +599,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                     return;
                   }
                   if (selectedUnitIds.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       const SnackBar(
                         backgroundColor: Color(0xFFDC2626),
                         content: Text('Pilih minimal 1 unit usaha yang ditugaskan!'),
@@ -568,23 +608,23 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                     return;
                   }
 
-                  final auth = Provider.of<AuthProvider>(context, listen: false);
-                  final messenger = ScaffoldMessenger.of(context);
                   final navigator = Navigator.of(ctx);
+                  final emailSaved = emailCtrl.text.trim();
 
                   final errMsg = await auth.tambahKaryawanKeBackend(
                     nama: namaCtrl.text.trim(),
-                    email: emailCtrl.text.trim(),
+                    email: emailSaved,
                     password: passwordCtrl.text,
                     role: selectedRole,
-                    unitAksesIds: selectedUnitIds,
+                    unitAksesIds: List<int>.from(selectedUnitIds),
                   );
-                  navigator.pop();
+                  if (!ctx.mounted) return;
                   if (errMsg == null) {
+                    navigator.pop();
                     messenger.showSnackBar(
                       SnackBar(
                         backgroundColor: AppTheme.accentGreen,
-                        content: Text('Akun karyawan ${emailCtrl.text} berhasil didaftarkan ke PostgreSQL!'),
+                        content: Text('Akun karyawan $emailSaved berhasil didaftarkan ke PostgreSQL!'),
                       ),
                     );
                   } else {
@@ -602,6 +642,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      namaCtrl.dispose();
+      emailCtrl.dispose();
+      passwordCtrl.dispose();
+    });
   }
 }

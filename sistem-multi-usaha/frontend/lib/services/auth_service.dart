@@ -2,12 +2,20 @@ import 'api_service.dart';
 import 'token_storage.dart';
 
 class AuthService {
-  // Login Owner -> Memicu 2FA
+  // Login Owner -> Memicu 2FA atau langsung menyimpan JWT bila 2FA nonaktif
   static Future<Map<String, dynamic>?> loginOwner(String email, String password) async {
-    return await ApiService.post('/auth/owner/login', {
+    final res = await ApiService.post('/auth/owner/login', {
       'email': email,
       'password': password,
     });
+    if (res != null && res['status'] == 'success' && res['data'] != null) {
+      final token = res['data']['token'] as String?;
+      if (token != null && token.isNotEmpty) {
+        ApiService.authToken = token;
+        await TokenStorage.store.write(token);
+      }
+    }
+    return res;
   }
 
   // Verifikasi 2FA Owner -> Menerima JWT Token

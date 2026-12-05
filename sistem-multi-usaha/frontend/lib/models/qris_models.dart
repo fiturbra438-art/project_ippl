@@ -85,6 +85,8 @@ class QrisPaymentSession {
   bool get isPaid => status == 'paid';
   bool get isExpired => status == 'expired';
   bool get isCancelled => status == 'cancelled';
+  bool get isFailed => status == 'failed';
+  bool get isTerminal => isPaid || isExpired || isCancelled || isFailed;
 
   factory QrisPaymentSession.fromJson(Map<String, dynamic> json) {
     return QrisPaymentSession(

@@ -34,13 +34,27 @@ impl FromRequestParts<Arc<AppState>> for ClientIp {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.0);
-        let ip = crate::ratelimit::extract_client_ip(
+        let ip = crate::ratelimit::extract_client_ip_with_cloudflare(
             &parts.headers,
             peer_addr,
             state.auth_config.trust_proxy_headers,
+            state.auth_config.trust_cloudflare_headers,
         );
         Ok(ClientIp(ip))
     }
+}
+
+pub(crate) async fn hash_password_async(password: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || hash(&password, 12))
+        .await
+        .map_err(|e| format!("Task bcrypt gagal: {}", e))?
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn verify_password_async(password: String, password_hash: String) -> bool {
+    tokio::task::spawn_blocking(move || verify(&password, &password_hash).unwrap_or(false))
+        .await
+        .unwrap_or(false)
 }
 
 // Helper membuat JWT Token
@@ -207,24 +221,43 @@ pub async fn validate_claims(state: &AppState, mut claims: Claims) -> Result<Cla
 }
 
 #[allow(clippy::result_large_err)]
-pub async fn ensure_unit_access(
-    state: &AppState,
+pub async fn ensure_unit_access_with_executor<'e, E>(
+    executor: E,
+    metrics: &crate::observability::AppMetrics,
     claims: &Claims,
     unit_id: i64,
-) -> Result<(), Response> {
+) -> Result<(), Response>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM business_units u WHERE u.id::bigint = $1 AND u.owner_id::bigint = $2
          AND ($3 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.unit_id = u.id AND uu.user_id::bigint = $4)))"
-    ).bind(unit_id).bind(claims.owner_id).bind(claims.role == "owner").bind(claims.user_id)
-        .fetch_one(&state.db).await.map_err(|_| {
-            state.metrics.inc_db_error();
-            access_error(StatusCode::SERVICE_UNAVAILABLE)
-        })?;
+    )
+    .bind(unit_id)
+    .bind(claims.owner_id)
+    .bind(claims.role == "owner")
+    .bind(claims.user_id)
+    .fetch_one(executor)
+    .await
+    .map_err(|_| {
+        metrics.inc_db_error();
+        access_error(StatusCode::SERVICE_UNAVAILABLE)
+    })?;
     if allowed {
         Ok(())
     } else {
         Err(access_error(StatusCode::FORBIDDEN))
     }
+}
+
+#[allow(clippy::result_large_err)]
+pub async fn ensure_unit_access(
+    state: &AppState,
+    claims: &Claims,
+    unit_id: i64,
+) -> Result<(), Response> {
+    ensure_unit_access_with_executor(&state.db, &state.metrics, claims, unit_id).await
 }
 
 #[allow(clippy::result_large_err)]
@@ -368,32 +401,37 @@ pub async fn register_owner(
         return too_many_requests::<serde_json::Value>();
     }
 
-    let password_hash = match hash(&payload.password, 12) {
-        Ok(h) => h,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiResponse::<serde_json::Value> {
-                    status: "error".to_string(),
-                    message: "Gagal mengenkripsi kata sandi.".to_string(),
-                    data: None,
-                }),
-            );
-        }
-    };
-
     let otp_code = crate::email::generate_dynamic_otp();
     let expires_at = Utc::now() + Duration::minutes(5);
 
-    let existing_row: Result<Option<(i32, String, bool)>, sqlx::Error> =
-        sqlx::query_as("SELECT id, role, aktif FROM users WHERE LOWER(email) = LOWER($1)")
-            .bind(&account_key)
-            .fetch_optional(&state.db)
-            .await;
+    let existing_row: Result<
+        Option<(i32, String, bool, String, Option<chrono::NaiveDateTime>)>,
+        sqlx::Error,
+    > = sqlx::query_as(
+        "SELECT id, role, aktif, password_hash, otp_expires_at
+         FROM users
+         WHERE LOWER(email) = LOWER($1)",
+    )
+    .bind(&account_key)
+    .fetch_optional(&state.db)
+    .await;
 
     let mut should_send_otp = false;
     match existing_row {
         Ok(None) => {
+            let password_hash = match hash_password_async(payload.password.clone()).await {
+                Ok(h) => h,
+                Err(_) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse::<serde_json::Value> {
+                            status: "error".to_string(),
+                            message: "Gagal mengenkripsi kata sandi.".to_string(),
+                            data: None,
+                        }),
+                    );
+                }
+            };
             let inserted: Result<(i32,), sqlx::Error> = sqlx::query_as(
                 "INSERT INTO users (nama, email, password_hash, role, aktif, nama_perusahaan, tier, kuota_unit_usaha, sisa_kuota_ai, is_2fa_active, otp_code, otp_expires_at)
                  VALUES ($1, LOWER($2), $3, 'owner', false, $4, 'free', 2, 20, true, $5, $6)
@@ -411,25 +449,52 @@ pub async fn register_owner(
                 should_send_otp = true;
             }
         }
-        Ok(Some((existing_id, role, aktif))) if role == "owner" && !aktif => {
-            // Akun owner belum terverifikasi: perbarui OTP pendaftaran agar user dapat melanjutkan verifikasi
-            if sqlx::query(
-                "UPDATE users
-                 SET nama = $1, password_hash = $2, nama_perusahaan = $3,
-                     otp_code = $4, otp_expires_at = $5, otp_attempts = 0
-                 WHERE id = $6 AND role = 'owner' AND aktif = false",
-            )
-            .bind(payload.nama.trim())
-            .bind(&password_hash)
-            .bind(payload.nama_bisnis_induk.trim())
-            .bind(&otp_code)
-            .bind(expires_at.naive_utc())
-            .bind(existing_id)
-            .execute(&state.db)
-            .await
-            .is_ok()
-            {
-                should_send_otp = true;
+        Ok(Some((existing_id, role, aktif, existing_hash, existing_exp)))
+            if role == "owner" && !aktif =>
+        {
+            // Hanya izinkan pembaruan akun pending jika password cocok dengan pendaftar asli
+            // ATAU OTP pendaftaran sebelumnya sudah kedaluwarsa (mencegah takeover akun pending).
+            let password_matches =
+                verify_password_async(payload.password.clone(), existing_hash.clone()).await;
+            let otp_expired = existing_exp
+                .map(|exp| Utc::now().naive_utc() > exp)
+                .unwrap_or(true);
+            if password_matches || otp_expired {
+                let new_hash = if password_matches {
+                    existing_hash
+                } else {
+                    match hash_password_async(payload.password.clone()).await {
+                        Ok(h) => h,
+                        Err(_) => {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(ApiResponse::<serde_json::Value> {
+                                    status: "error".to_string(),
+                                    message: "Gagal mengenkripsi kata sandi.".to_string(),
+                                    data: None,
+                                }),
+                            );
+                        }
+                    }
+                };
+                if sqlx::query(
+                    "UPDATE users
+                     SET nama = $1, password_hash = $2, nama_perusahaan = $3,
+                         otp_code = $4, otp_expires_at = $5, otp_attempts = 0
+                     WHERE id = $6 AND role = 'owner' AND aktif = false",
+                )
+                .bind(payload.nama.trim())
+                .bind(&new_hash)
+                .bind(payload.nama_bisnis_induk.trim())
+                .bind(&otp_code)
+                .bind(expires_at.naive_utc())
+                .bind(existing_id)
+                .execute(&state.db)
+                .await
+                .is_ok()
+                {
+                    should_send_otp = true;
+                }
             }
         }
         Ok(Some(_)) => {
@@ -515,10 +580,11 @@ pub async fn login_owner(
     let owner = match owner_row {
         Ok(Some(o)) => o,
         _ => {
-            let _ = verify(
-                &payload.password,
-                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y",
-            );
+            let _ = verify_password_async(
+                payload.password.clone(),
+                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y".to_string(),
+            )
+            .await;
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<serde_json::Value> {
@@ -530,7 +596,7 @@ pub async fn login_owner(
         }
     };
 
-    if !verify(&payload.password, &owner.3).unwrap_or(false) {
+    if !verify_password_async(payload.password.clone(), owner.3.clone()).await {
         audit_auth_failure(
             &state,
             owner.0,
@@ -681,15 +747,23 @@ pub async fn resend_owner_otp(
         );
     }
 
-    if !limit_auth(&state, "owner-otp-resend", &client_ip, &account_key) {
-        return too_many_requests::<serde_json::Value>();
-    }
+    let Some(password) = payload
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|pw| !pw.is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<serde_json::Value> {
+                status: "error".to_string(),
+                message: "Kata sandi wajib disertakan untuk mengirim ulang kode OTP.".to_string(),
+                data: None,
+            }),
+        );
+    };
 
-    // Terapkan cooldown OTP sebelum query DB agar respons 429 tetap identik baik email terdaftar maupun tidak
-    if !state.rate_limiter.cooldown(
-        &format!("owner-otp:akun:{account_key}"),
-        state.auth_config.otp_cooldown,
-    ) {
+    if !limit_auth(&state, "owner-otp-resend", &client_ip, &account_key) {
         return too_many_requests::<serde_json::Value>();
     }
 
@@ -703,12 +777,16 @@ pub async fn resend_owner_otp(
     .await;
 
     if let Ok(Some((owner_id, nama, email, password_hash, is_2fa_opt, aktif))) = owner_row {
-        let password_ok = match payload.password.as_deref() {
-            Some(pw) if !pw.is_empty() => verify(pw, &password_hash).unwrap_or(false),
-            _ => true,
-        };
+        let password_ok =
+            verify_password_async(password.to_string(), password_hash.clone()).await;
         let needs_otp = is_2fa_opt.unwrap_or(true) || !aktif;
         if password_ok && needs_otp {
+            if !state.rate_limiter.cooldown(
+                &format!("owner-otp:akun:{account_key}"),
+                state.auth_config.otp_cooldown,
+            ) {
+                return too_many_requests::<serde_json::Value>();
+            }
             let otp_code = crate::email::generate_dynamic_otp();
             let expires_at = Utc::now() + Duration::minutes(5);
             if sqlx::query(
@@ -775,14 +853,19 @@ pub async fn verify_owner_2fa(
          FROM users
          WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND (aktif = true OR otp_code IS NOT NULL)",
     )
-    .bind(&payload.email)
+    .bind(&account_key)
     .fetch_optional(&state.db)
     .await;
 
     let owner = match owner_row {
         Ok(Some(o)) => o,
         _ => {
-            // Jangan bocorkan keberadaan akun (anti-enumeration)
+            // Dummy bcrypt untuk menyamakan latensi dan mencegah timing-based account enumeration
+            let _ = verify_password_async(
+                payload.password.clone(),
+                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y".to_string(),
+            )
+            .await;
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<OwnerAuthResponse> {
@@ -794,7 +877,7 @@ pub async fn verify_owner_2fa(
         }
     };
 
-    if !verify(&payload.password, &owner.3).unwrap_or(false) {
+    if !verify_password_async(payload.password.clone(), owner.3.clone()).await {
         audit_auth_failure(
             &state,
             owner.0,
@@ -814,13 +897,30 @@ pub async fn verify_owner_2fa(
         );
     }
 
-    // Ambil data OTP dinamis, masa kedaluwarsa, dan jumlah percobaan dari PostgreSQL
+    // Kunci baris user dalam transaksi atomik (mencegah paralel brute-force & replay OTP)
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi verifikasi 2FA: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<OwnerAuthResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal memverifikasi kode OTP. Silakan coba lagi.".to_string(),
+                    data: None,
+                }),
+            );
+        }
+    };
+
+    // Ambil data OTP dinamis, masa kedaluwarsa, dan jumlah percobaan secara terkunci
     let otp_row =
         sqlx::query_as::<_, (Option<String>, Option<chrono::NaiveDateTime>, Option<i32>)>(
-            "SELECT otp_code, otp_expires_at, otp_attempts FROM users WHERE id = $1",
+            "SELECT otp_code, otp_expires_at, otp_attempts FROM users WHERE id = $1 FOR UPDATE",
         )
         .bind(owner.0)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await
         .unwrap_or(None);
 
@@ -844,8 +944,9 @@ pub async fn verify_owner_2fa(
         let _ =
             sqlx::query("UPDATE users SET otp_code = NULL, otp_expires_at = NULL WHERE id = $1")
                 .bind(owner.0)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await;
+        let _ = tx.commit().await;
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(ApiResponse::<OwnerAuthResponse> {
@@ -872,15 +973,6 @@ pub async fn verify_owner_2fa(
 
     // Validasi kecocokan kode OTP dengan perbandingan waktu-konstan
     if !constant_time_eq(payload.code_otp.trim(), db_otp.trim()) {
-        audit_auth_failure(
-            &state,
-            owner.0,
-            &owner.2,
-            "owner",
-            "otp_verifikasi_gagal",
-            "kode otp tidak cocok",
-        )
-        .await;
         let new_attempts = attempts + 1;
         if new_attempts >= MAX_OTP_ATTEMPTS {
             // Kunci OTP setelah batas percobaan tercapai
@@ -889,7 +981,17 @@ pub async fn verify_owner_2fa(
             )
             .bind(new_attempts)
             .bind(owner.0)
-            .execute(&state.db)
+            .execute(&mut *tx)
+            .await;
+            let _ = tx.commit().await;
+            audit_auth_failure(
+                &state,
+                owner.0,
+                &owner.2,
+                "owner",
+                "otp_verifikasi_gagal",
+                "kode otp tidak cocok (batas tercapai)",
+            )
             .await;
             return (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -904,8 +1006,18 @@ pub async fn verify_owner_2fa(
         let _ = sqlx::query("UPDATE users SET otp_attempts = $1 WHERE id = $2")
             .bind(new_attempts)
             .bind(owner.0)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await;
+        let _ = tx.commit().await;
+        audit_auth_failure(
+            &state,
+            owner.0,
+            &owner.2,
+            "owner",
+            "otp_verifikasi_gagal",
+            "kode otp tidak cocok",
+        )
+        .await;
 
         return (
             StatusCode::UNAUTHORIZED,
@@ -920,13 +1032,42 @@ pub async fn verify_owner_2fa(
         );
     }
 
-    // Hanguskan OTP setelah berhasil dipakai (mencegah replay attack)
-    let _ = sqlx::query(
-        "UPDATE users SET otp_code = NULL, otp_expires_at = NULL, otp_attempts = 0, aktif = true WHERE id = $1",
+    // Hanguskan OTP setelah berhasil dipakai (atomik dalam transaksi -> mencegah replay attack paralel)
+    let consumed = sqlx::query(
+        "UPDATE users
+         SET otp_code = NULL, otp_expires_at = NULL, otp_attempts = 0, aktif = true
+         WHERE id = $1 AND otp_code IS NOT NULL",
     )
     .bind(owner.0)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await;
+
+    match consumed {
+        Ok(res) if res.rows_affected() == 1 => {
+            if let Err(e) = tx.commit().await {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal commit verifikasi 2FA: {}", e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<OwnerAuthResponse> {
+                        status: "error".to_string(),
+                        message: "Gagal menyelesaikan verifikasi 2FA.".to_string(),
+                        data: None,
+                    }),
+                );
+            }
+        }
+        _ => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse::<OwnerAuthResponse> {
+                    status: "error".to_string(),
+                    message: "Kode OTP sudah digunakan atau tidak lagi aktif.".to_string(),
+                    data: None,
+                }),
+            );
+        }
+    }
 
     let paket_str = owner.4.clone().unwrap_or_else(|| "free".to_string());
     let token = match generate_token(
@@ -977,10 +1118,11 @@ pub async fn verify_owner_2fa(
     )
 }
 
-// 4. UPGRADE PAKET OWNER (Wajib Token Owner & Update Langsung ke PostgreSQL)
+// 4. UPGRADE PAKET OWNER (Wajib Token Owner & Otorisasi Billing Terverifikasi)
 pub async fn upgrade_owner_tier(
     State(state): State<Arc<AppState>>,
     claims: Claims,
+    headers: HeaderMap,
     Json(payload): Json<UpgradeTierRequest>,
 ) -> impl IntoResponse {
     if claims.role != "owner" {
@@ -995,24 +1137,98 @@ pub async fn upgrade_owner_tier(
             .into_response();
     }
 
+    let billing_authorized = match state.billing_admin_secret.as_deref() {
+        Some(expected) => headers
+            .get("x-billing-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|provided| constant_time_eq(provided.trim(), expected))
+            .unwrap_or(false),
+        None => false,
+    };
+
+    if !billing_authorized && !state.allow_self_serve_tier_upgrade {
+        return (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(ApiResponse::<OwnerAuthResponse> {
+                status: "error".to_string(),
+                message: "Upgrade paket memerlukan verifikasi pembayaran/billing yang sah.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
     let (tier_str, kuota_unit, kuota_ai) = match payload.paket_baru {
         PaketLangganan::Free => ("free", 2, 20),
         PaketLangganan::Pro => ("pro", 5, 250),
         PaketLangganan::Enterprise => ("enterprise", 999, 99999),
     };
 
-    // Update permanen di PostgreSQL
-    let _ = sqlx::query(
-        "UPDATE users 
-         SET tier = $1, kuota_unit_usaha = $2, sisa_kuota_ai = $3 
-         WHERE id = $4 AND role = 'owner'",
+    // Update permanen di PostgreSQL dan verifikasi hasilnya
+    let updated: Result<Option<(String, String, Option<String>)>, sqlx::Error> = sqlx::query_as(
+        "UPDATE users
+         SET tier = $1, kuota_unit_usaha = $2, sisa_kuota_ai = $3
+         WHERE id = $4 AND role = 'owner'
+         RETURNING nama, email, nama_bisnis",
     )
     .bind(tier_str)
     .bind(kuota_unit)
     .bind(kuota_ai)
     .bind(claims.owner_id as i32)
+    .fetch_optional(&state.db)
+    .await;
+
+    let (nama, email, nama_bisnis) = match updated {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(ApiResponse::<OwnerAuthResponse> {
+                    status: "error".to_string(),
+                    message: "Akun Owner tidak ditemukan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memperbarui tier owner #{}: {}", claims.owner_id, err);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<OwnerAuthResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal memperbarui paket langganan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail, waktu)
+         VALUES ($1, $2, 'owner', 'UPGRADE_TIER', 'billing', $3, $4, now())",
+    )
+    .bind(claims.owner_id as i32)
+    .bind(&email)
+    .bind(format!("owner#{}", claims.owner_id))
+    .bind(format!(
+        "Paket diperbarui ke {} (kuota_unit={}, kuota_ai={})",
+        tier_str, kuota_unit, kuota_ai
+    ))
     .execute(&state.db)
     .await;
+
+    let new_token = generate_token(
+        &email,
+        claims.user_id,
+        "owner",
+        claims.owner_id,
+        Some(tier_str.to_string()),
+        &state.jwt_secret,
+    )
+    .unwrap_or_default();
 
     (
         StatusCode::OK,
@@ -1023,11 +1239,11 @@ pub async fn upgrade_owner_tier(
                 payload.paket_baru
             ),
             data: Some(OwnerAuthResponse {
-                token: "".to_string(),
+                token: new_token,
                 owner_id: claims.owner_id,
-                nama: claims.sub.clone(),
-                email: claims.sub,
-                nama_bisnis: "Grup Bisnis".to_string(),
+                nama,
+                email,
+                nama_bisnis: nama_bisnis.unwrap_or_else(|| "Grup Bisnis".to_string()),
                 paket: payload.paket_baru,
                 kuota_unit_usaha: kuota_unit,
                 sisa_kuota_ai: kuota_ai,
@@ -1066,10 +1282,11 @@ pub async fn login_karyawan(
     let karyawan = match user_row {
         Ok(Some(k)) => k,
         _ => {
-            let _ = verify(
-                &payload.password,
-                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y",
-            );
+            let _ = verify_password_async(
+                payload.password.clone(),
+                "$2b$12$OSmJoG1ewQ0v//oLU/QkF.ZDZO88qkBvK9IoKtebEH4ia4GgHUN6y".to_string(),
+            )
+            .await;
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiResponse::<KaryawanAuthResponse> {
@@ -1082,7 +1299,7 @@ pub async fn login_karyawan(
     };
 
     // Verifikasi password terlebih dahulu agar percobaan tanpa kredensial sah tidak membocorkan peran atau status akun
-    if !verify(&payload.password, &karyawan.4).unwrap_or(false) {
+    if !verify_password_async(payload.password.clone(), karyawan.4.clone()).await {
         if let Some(owner_id) = karyawan.1 {
             audit_auth_failure(
                 &state,

@@ -58,6 +58,14 @@ def ensure_owner(claims: Claims) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Fitur ini hanya tersedia untuk owner.")
 
 
+def ensure_roles(claims: Claims, allowed_roles: tuple[str, ...]) -> None:
+    if claims.role not in allowed_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Role Anda tidak memiliki izin untuk mengakses fitur AI ini.",
+        )
+
+
 def ensure_unit_access(db: Session, claims: Claims, unit_id: int) -> None:
     allowed = db.execute(text("""
         SELECT EXISTS(SELECT 1 FROM business_units u

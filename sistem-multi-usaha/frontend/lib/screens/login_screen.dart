@@ -29,6 +29,16 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isLoading = false;
   String? _errorMessage;
 
+  @override
+  void dispose() {
+    _emailCtrl.dispose();
+    _passwordCtrl.dispose();
+    _namaCtrl.dispose();
+    _usahaCtrl.dispose();
+    _otpCtrl.dispose();
+    super.dispose();
+  }
+
   void _navigateByRole(AuthProvider auth) {
     final role = auth.currentUser?.role ?? UserRole.owner;
     switch (role) {
@@ -62,7 +72,8 @@ class _LoginScreenState extends State<LoginScreen> {
         if (ok) {
           _navigateByRole(auth);
         } else {
-          setState(() => _errorMessage = 'Kode 2FA salah atau kurang dari 4 digit.');
+          setState(() => _errorMessage =
+              auth.lastError ?? 'Kode 2FA salah atau sudah kedaluwarsa.');
         }
       }
       return;
@@ -89,7 +100,8 @@ class _LoginScreenState extends State<LoginScreen> {
             _navigateByRole(auth);
           }
         } else {
-          setState(() => _errorMessage = 'Registrasi gagal. Email mungkin sudah digunakan.');
+          setState(() => _errorMessage =
+              auth.lastError ?? 'Registrasi gagal. Email mungkin sudah digunakan.');
         }
       }
     } else {
@@ -102,9 +114,10 @@ class _LoginScreenState extends State<LoginScreen> {
           }
         } else {
           setState(() {
-            _errorMessage = kIsWeb
-                ? 'Gagal masuk. Portal Web khusus untuk Owner & Manajer. Pastikan email & password benar.'
-                : 'Email atau password salah (minimal 6 karakter).';
+            _errorMessage = auth.lastError ??
+                (kIsWeb
+                    ? 'Gagal masuk. Portal Web khusus untuk Owner & Manajer. Pastikan email & password benar.'
+                    : 'Email atau password salah.');
           });
         }
       }

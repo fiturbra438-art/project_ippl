@@ -24,6 +24,7 @@ class AuthProvider extends ChangeNotifier {
   UserModel? _currentUser;
 
   int? _selectedUnitId; // null = semua unit (konsolidasi owner)
+  int _sessionEpoch = 0;
   bool _isAwaiting2FA = false;
   bool _isRestoring = true;
   String _tempEmail = '';
@@ -40,6 +41,7 @@ class AuthProvider extends ChangeNotifier {
   bool get isAwaiting2FA => _isAwaiting2FA;
   bool get isRestoring => _isRestoring;
   int? get selectedUnitId => _selectedUnitId;
+  int get sessionEpoch => _sessionEpoch;
   String? get lastError => _lastError;
   List<UserModel> get penggunaList => _penggunaList;
   List<AuditLogModel> get auditLogs => _auditLogs;
@@ -113,7 +115,13 @@ class AuthProvider extends ChangeNotifier {
           unitAksesIds: unitIds,
           isAktif: true,
         );
+        if (roleEnum != UserRole.owner &&
+            unitIds.isNotEmpty &&
+            (_selectedUnitId == null || !unitIds.contains(_selectedUnitId))) {
+          _selectedUnitId = unitIds.first;
+        }
         _isAwaiting2FA = false;
+        _sessionEpoch++;
         notifyListeners();
         return true;
       }
@@ -153,16 +161,20 @@ class AuthProvider extends ChangeNotifier {
       final res = await AuthService.verify2FA(_tempEmail, _tempPassword, code);
       if (res != null && res['status'] == 'success') {
         final data = res['data'];
+        final verifiedEmail = _tempEmail;
         _currentUser = UserModel(
           id: (data['owner_id'] as num?)?.toInt() ?? 1,
-          nama: data['nama'] as String? ?? _tempEmail,
-          email: _tempEmail,
+          nama: data['nama'] as String? ?? verifiedEmail,
+          email: verifiedEmail,
           role: UserRole.owner,
           unitAksesIds: [],
           is2FAAktif: true,
         );
+        _tempEmail = '';
+        _tempPassword = '';
         _isAwaiting2FA = false;
-        addAuditLog('LOGIN_2FA', 'AUTH', _tempEmail, 'Login Owner berhasil dengan verifikasi 2FA');
+        _sessionEpoch++;
+        addAuditLog('LOGIN_2FA', 'AUTH', verifiedEmail, 'Login Owner berhasil dengan verifikasi 2FA');
         notifyListeners();
         return true;
       }
@@ -284,14 +296,16 @@ class AuthProvider extends ChangeNotifier {
     return 'Gagal terhubung ke backend server.';
   }
 
-  void logout() {
-    if (_currentUser != null) {
-      addAuditLog('LOGOUT', 'AUTH', _currentUser!.email, 'User keluar dari sesi aplikasi');
-    }
+  void logout({String? errorMessage}) {
     _currentUser = null;
     _isAwaiting2FA = false;
     _selectedUnitId = null;
-    _lastError = null;
+    _tempEmail = '';
+    _tempPassword = '';
+    _penggunaList.clear();
+    _auditLogs.clear();
+    _lastError = errorMessage;
+    _sessionEpoch++;
     ApiService.authToken = null;
     TokenStorage.store.clear();
     notifyListeners();
@@ -299,8 +313,7 @@ class AuthProvider extends ChangeNotifier {
 
   void _handleUnauthorized() {
     if (_currentUser == null) return;
-    _lastError = 'Sesi berakhir. Silakan login kembali.';
-    logout();
+    logout(errorMessage: 'Sesi berakhir. Silakan login kembali.');
   }
 
   Future<void> restoreSession() async {
@@ -311,22 +324,35 @@ class AuthProvider extends ChangeNotifier {
       final res = await _get('/auth/me');
       final data = res?['data'];
       if (res?['status'] != 'success' || data is! Map) {
-        ApiService.authToken = null;
-        await TokenStorage.store.clear();
+        final statusCode = (res?['statusCode'] as num?)?.toInt();
+        if (statusCode == 401 || statusCode == 403) {
+          ApiService.authToken = null;
+          await TokenStorage.store.clear();
+        } else {
+          ApiService.authToken = null;
+          _lastError = res?['message'] as String? ??
+              'Gagal terhubung ke server untuk memulihkan sesi.';
+        }
         return;
       }
       final peran = matchRoleFromString(data['peran'] as String? ?? 'kasir');
+      final unitIds = (data['unit_akses_ids'] as List? ?? [])
+          .map((e) => (e as num).toInt())
+          .toList();
       _currentUser = UserModel(
         id: (data['id'] as num?)?.toInt() ?? 0,
         nama: data['nama'] as String? ?? '',
         email: data['email'] as String? ?? '',
         role: peran,
-        unitAksesIds: (data['unit_akses_ids'] as List? ?? [])
-            .map((e) => (e as num).toInt())
-            .toList(),
+        unitAksesIds: unitIds,
         isAktif: true,
         is2FAAktif: peran == UserRole.owner,
       );
+      if (peran != UserRole.owner &&
+          unitIds.isNotEmpty &&
+          (_selectedUnitId == null || !unitIds.contains(_selectedUnitId))) {
+        _selectedUnitId = unitIds.first;
+      }
     } catch (e) {
       debugPrint('AuthProvider.restoreSession error: $e');
       ApiService.authToken = null;
@@ -411,6 +437,31 @@ class AuthProvider extends ChangeNotifier {
     if (idx == -1) return false;
     final u = _penggunaList[idx];
     return updatePenggunaAkses(id: id, nama: u.nama, role: u.role, unitAksesIds: u.unitAksesIds, isAktif: !u.isAktif);
+  }
+
+  Future<void> loadAuditLogs() async {
+    final res = await _get('/audit-logs');
+    if (res?['status'] != 'success' || res?['data'] is! List) {
+      _lastError = res?['message'] as String? ?? 'Gagal memuat audit log.';
+      notifyListeners();
+      return;
+    }
+    _auditLogs
+      ..clear()
+      ..addAll((res!['data'] as List).map((raw) {
+        final data = Map<String, dynamic>.from(raw as Map);
+        return AuditLogModel(
+          id: (data['id'] as num?)?.toInt() ?? 0,
+          aktor: data['aktor'] as String? ?? 'Sistem',
+          role: matchRoleFromString(data['role'] as String? ?? 'owner'),
+          aksi: data['aksi'] as String? ?? '',
+          modul: data['modul'] as String? ?? '',
+          target: data['target'] as String? ?? '',
+          detail: data['detail'] as String? ?? '',
+          waktu: DateTime.tryParse(data['waktu'] as String? ?? '') ?? DateTime.now(),
+        );
+      }));
+    notifyListeners();
   }
 
   void addAuditLog(String aksi, String modul, String target, String detail) {

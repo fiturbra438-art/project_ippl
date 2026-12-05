@@ -13,18 +13,75 @@ use crate::state::AppState;
 
 const MAX_AI_BODY_BYTES: usize = 10 * 1024 * 1024;
 
+pub(crate) fn validate_ai_gateway_path(raw_path: &str) -> Result<(), StatusCode> {
+    let lower = raw_path.to_ascii_lowercase();
+    if lower.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains('\\')
+        || lower.contains("//")
+        || raw_path.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let sub = raw_path
+        .strip_prefix("/api/ai/")
+        .or_else(|| raw_path.strip_prefix("/ai/"))
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let segments: Vec<&str> = sub.split('/').collect();
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+
+    let allowed = match segments.as_slice() {
+        ["chat"] | ["conversations"] => true,
+        ["conversations", id, "messages"] if is_digits(id) => true,
+        // Endpoint AI non-chat hanya tersedia di bawah prefix /api/ai/
+        ["forecast", unit_id] if raw_path.starts_with("/api/ai/") && is_digits(unit_id) => true,
+        ["forecast", unit_id, "products"]
+            if raw_path.starts_with("/api/ai/") && is_digits(unit_id) =>
+        {
+            true
+        }
+        ["anomali"] | ["anomali", "resolve"] | ["reallocation"] | ["portfolio"] | ["what-if"]
+            if raw_path.starts_with("/api/ai/") =>
+        {
+            true
+        }
+        _ => false,
+    };
+
+    if allowed {
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
 pub async fn forward_ai_request(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let raw_path = request.uri().path();
+    let is_ai_prefix = raw_path.starts_with("/api/ai/") || raw_path.starts_with("/ai/");
+    if !is_ai_prefix {
+        return next.run(request).await;
+    }
+
+    if let Err(status) = validate_ai_gateway_path(raw_path) {
+        let message = if status == StatusCode::BAD_REQUEST {
+            "Path permintaan AI tidak valid."
+        } else {
+            "Endpoint AI tidak ditemukan."
+        };
+        return ai_error(status, message);
+    }
+
     let Some(base_url) = state.ai_service_url.as_deref() else {
         return next.run(request).await;
     };
-
-    if !request.uri().path().starts_with("/api/ai/") && !request.uri().path().starts_with("/ai/") {
-        return next.run(request).await;
-    }
 
     let (parts, body) = request.into_parts();
     let body_bytes = match to_bytes(body, MAX_AI_BODY_BYTES).await {
@@ -102,6 +159,18 @@ pub async fn forward_ai_request(
             }
         }
         Err(err) => {
+            let is_chat_mutation = parts.method == axum::http::Method::POST
+                && matches!(parts.uri.path(), "/api/ai/chat" | "/ai/chat");
+            if is_chat_mutation && err.is_timeout() {
+                tracing::warn!(
+                    "AI chat service timeout ({}); menolak fallback agar tidak terjadi pemotongan kuota ganda.",
+                    err
+                );
+                return ai_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Layanan AI membutuhkan waktu terlalu lama. Silakan coba lagi sebentar.",
+                );
+            }
             tracing::warn!(
                 "AI service tidak dapat dijangkau ({}), otomatis fallback ke engine internal Rust.",
                 err
@@ -127,4 +196,64 @@ fn ai_error(status: StatusCode, message: &str) -> Response {
         }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_ai_gateway_path;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn allows_registered_ai_routes_only() {
+        for ok_path in [
+            "/api/ai/chat",
+            "/ai/chat",
+            "/api/ai/conversations",
+            "/ai/conversations",
+            "/api/ai/conversations/42/messages",
+            "/ai/conversations/7/messages",
+            "/api/ai/forecast/12",
+            "/api/ai/forecast/12/products",
+            "/api/ai/anomali",
+            "/api/ai/anomali/resolve",
+            "/api/ai/reallocation",
+            "/api/ai/portfolio",
+            "/api/ai/what-if",
+        ] {
+            assert_eq!(validate_ai_gateway_path(ok_path), Ok(()), "path={ok_path}");
+        }
+    }
+
+    #[test]
+    fn blocks_path_traversal_and_unlisted_internal_routes() {
+        for bad_path in [
+            "/api/ai/../../openapi.json",
+            "/api/ai/../docs",
+            "/api/ai/%2e%2e/openapi.json",
+            "/api/ai/%2E%2E%2Fhealth",
+            "/api/ai/chat\\..\\docs",
+            "/api/ai//chat",
+        ] {
+            assert_eq!(
+                validate_ai_gateway_path(bad_path),
+                Err(StatusCode::BAD_REQUEST),
+                "path={bad_path}"
+            );
+        }
+
+        for unlisted in [
+            "/api/ai/docs",
+            "/api/ai/openapi.json",
+            "/api/ai/health",
+            "/api/ai/forecast/abc",
+            "/api/ai/conversations/abc/messages",
+            "/ai/portfolio",
+        ] {
+            assert_eq!(
+                validate_ai_gateway_path(unlisted),
+                Err(StatusCode::NOT_FOUND),
+                "path={unlisted}"
+            );
+        }
+    }
 }

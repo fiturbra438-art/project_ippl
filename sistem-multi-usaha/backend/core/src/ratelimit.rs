@@ -10,7 +10,7 @@ pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 900;
 pub const DEFAULT_OTP_COOLDOWN_SECS: u64 = 60;
 
 const SWEEP_OP_INTERVAL: usize = 64;
-const SWEEP_SOFT_CAP: usize = 1024;
+const MAX_TRACKED_KEYS: usize = 8192;
 const SWEEP_MIN_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub struct AuthSecurityConfig {
     pub window: Duration,
     pub otp_cooldown: Duration,
     pub trust_proxy_headers: bool,
+    pub trust_cloudflare_headers: bool,
 }
 
 impl Default for AuthSecurityConfig {
@@ -30,6 +31,7 @@ impl Default for AuthSecurityConfig {
             window: Duration::from_secs(DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS),
             otp_cooldown: Duration::from_secs(DEFAULT_OTP_COOLDOWN_SECS),
             trust_proxy_headers: false,
+            trust_cloudflare_headers: false,
         }
     }
 }
@@ -75,6 +77,7 @@ impl AuthSecurityConfig {
         );
         let otp_cooldown_secs = parse_u64(lookup("OTP_COOLDOWN_SECS"), DEFAULT_OTP_COOLDOWN_SECS);
         let trust_proxy_headers = parse_bool(lookup("TRUST_PROXY_HEADERS"));
+        let trust_cloudflare_headers = parse_bool(lookup("TRUST_CLOUDFLARE_HEADERS"));
 
         Self {
             ip_max,
@@ -82,6 +85,7 @@ impl AuthSecurityConfig {
             window: Duration::from_secs(window_secs),
             otp_cooldown: Duration::from_secs(otp_cooldown_secs),
             trust_proxy_headers,
+            trust_cloudflare_headers,
         }
     }
 }
@@ -91,12 +95,30 @@ pub fn extract_client_ip(
     peer_addr: Option<SocketAddr>,
     trust_proxy_headers: bool,
 ) -> String {
+    extract_client_ip_with_cloudflare(headers, peer_addr, trust_proxy_headers, false)
+}
+
+pub fn extract_client_ip_with_cloudflare(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    trust_proxy_headers: bool,
+    trust_cloudflare_headers: bool,
+) -> String {
     if trust_proxy_headers {
-        if let Some(cf_ip) = headers
-            .get("cf-connecting-ip")
-            .and_then(|h| h.to_str().ok())
-        {
-            if let Ok(ip) = cf_ip.trim().parse::<IpAddr>() {
+        if trust_cloudflare_headers {
+            if let Some(cf_ip) = headers
+                .get("cf-connecting-ip")
+                .and_then(|h| h.to_str().ok())
+            {
+                if let Ok(ip) = cf_ip.trim().parse::<IpAddr>() {
+                    return ip.to_string();
+                }
+            }
+        }
+        // Prioritaskan X-Real-IP yang ditulis otoritatif oleh reverse proxy (Caddy: {remote_host})
+        // sebelum fallback ke X-Forwarded-For agar prefix spoofed tidak dapat mem-bypass rate limiter.
+        if let Some(xri) = headers.get("x-real-ip").and_then(|h| h.to_str().ok()) {
+            if let Ok(ip) = xri.trim().parse::<IpAddr>() {
                 return ip.to_string();
             }
         }
@@ -105,11 +127,6 @@ pub fn extract_client_ip(
                 .split(',')
                 .find_map(|part| part.trim().parse::<IpAddr>().ok())
             {
-                return ip.to_string();
-            }
-        }
-        if let Some(xri) = headers.get("x-real-ip").and_then(|h| h.to_str().ok()) {
-            if let Ok(ip) = xri.trim().parse::<IpAddr>() {
                 return ip.to_string();
             }
         }
@@ -139,11 +156,22 @@ impl LimiterStore {
             .last_sweep
             .map(|last| now.saturating_duration_since(last) >= SWEEP_MIN_AGE)
             .unwrap_or(false);
-        if self.ops_since_sweep >= SWEEP_OP_INTERVAL
-            || self.buckets.len() >= SWEEP_SOFT_CAP
-            || due_by_time
-        {
+        let over_cap = self.buckets.len() >= MAX_TRACKED_KEYS;
+        if self.ops_since_sweep >= SWEEP_OP_INTERVAL || due_by_time || over_cap {
             self.sweep_expired(now);
+            if self.buckets.len() >= MAX_TRACKED_KEYS {
+                // Hard cap eviction: buang 25% entri paling lama agar RAM tetap terikat di bawah DDoS
+                let drop_count = self.buckets.len() / 4;
+                let mut oldest: Vec<(String, Instant)> = self
+                    .buckets
+                    .iter()
+                    .map(|(k, b)| (k.clone(), b.timestamps.last().copied().unwrap_or(now)))
+                    .collect();
+                oldest.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in oldest.into_iter().take(drop_count) {
+                    self.buckets.remove(&k);
+                }
+            }
         }
     }
 
@@ -316,6 +344,7 @@ mod tests {
             window: Duration::from_secs(900),
             otp_cooldown: Duration::from_secs(60),
             trust_proxy_headers: false,
+            trust_cloudflare_headers: false,
         };
         let start = Instant::now();
         let shared_ip = "203.0.113.10";
@@ -379,6 +408,7 @@ mod tests {
         assert_eq!(defaults.window, Duration::from_secs(900));
         assert_eq!(defaults.otp_cooldown, Duration::from_secs(60));
         assert!(!defaults.trust_proxy_headers);
+        assert!(!defaults.trust_cloudflare_headers);
 
         let custom = AuthSecurityConfig::from_lookup(|key| match key {
             "AUTH_RATE_LIMIT_IP_MAX" => Some("120".to_string()),
@@ -386,6 +416,7 @@ mod tests {
             "AUTH_RATE_LIMIT_WINDOW_SECS" => Some("300".to_string()),
             "OTP_COOLDOWN_SECS" => Some("45".to_string()),
             "TRUST_PROXY_HEADERS" => Some("true".to_string()),
+            "TRUST_CLOUDFLARE_HEADERS" => Some("true".to_string()),
             _ => None,
         });
         assert_eq!(custom.ip_max, 120);
@@ -393,6 +424,7 @@ mod tests {
         assert_eq!(custom.window, Duration::from_secs(300));
         assert_eq!(custom.otp_cooldown, Duration::from_secs(45));
         assert!(custom.trust_proxy_headers);
+        assert!(custom.trust_cloudflare_headers);
 
         // Nilai tidak valid / nol jatuh kembali ke default aman
         let invalid = AuthSecurityConfig::from_lookup(|key| match key {
@@ -411,6 +443,10 @@ mod tests {
         let peer: SocketAddr = "10.0.0.2:54321".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
+            "cf-connecting-ip",
+            HeaderValue::from_static("1.2.3.4"),
+        );
+        headers.insert(
             "x-forwarded-for",
             HeaderValue::from_static("198.51.100.42, 10.0.0.1"),
         );
@@ -422,13 +458,29 @@ mod tests {
             "10.0.0.2".to_string()
         );
 
-        // Saat TRUST_PROXY_HEADERS=true, ambil IP client asli pertama yang valid di X-Forwarded-For
+        // Saat TRUST_PROXY_HEADERS=true (tanpa Cloudflare), abaikan CF-Connecting-IP dan prioritaskan X-Real-IP (Caddy)
         assert_eq!(
             extract_client_ip(&headers, Some(peer), true),
+            "198.51.100.99".to_string()
+        );
+
+        // Hanya baca CF-Connecting-IP bila TRUST_CLOUDFLARE_HEADERS=true
+        assert_eq!(
+            extract_client_ip_with_cloudflare(&headers, Some(peer), true, true),
+            "1.2.3.4".to_string()
+        );
+
+        // Jika X-Real-IP tidak ada, fallback ke X-Forwarded-For lalu ConnectInfo
+        let mut only_xff = HeaderMap::new();
+        only_xff.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.42, 10.0.0.1"),
+        );
+        assert_eq!(
+            extract_client_ip(&only_xff, Some(peer), true),
             "198.51.100.42".to_string()
         );
 
-        // Jika X-Forwarded-For tidak ada/invalid, gunakan X-Real-IP lalu fallback ke ConnectInfo
         let mut only_real = HeaderMap::new();
         only_real.insert("x-forwarded-for", HeaderValue::from_static("malformed-ip"));
         only_real.insert("x-real-ip", HeaderValue::from_static("203.0.113.77"));
@@ -442,6 +494,24 @@ mod tests {
         assert_eq!(
             extract_client_ip(&garbage, Some(peer), true),
             "10.0.0.2".to_string()
+        );
+    }
+
+    #[test]
+    fn evicts_oldest_entries_when_exceeding_hard_cap() {
+        let limiter = RateLimiter::new();
+        let window = Duration::from_secs(60);
+        let start = Instant::now();
+        for i in 0..(MAX_TRACKED_KEYS + 500) {
+            let key = format!("ip:192.0.2.{i}");
+            assert!(limiter.allow_at(&key, 5, window, start + Duration::from_millis(i as u64)));
+        }
+        let guard = limiter.store.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            guard.buckets.len() <= MAX_TRACKED_KEYS,
+            "buckets len {} melebihi hard cap {}",
+            guard.buckets.len(),
+            MAX_TRACKED_KEYS
         );
     }
 }

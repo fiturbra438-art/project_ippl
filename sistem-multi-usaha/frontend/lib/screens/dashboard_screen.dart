@@ -141,22 +141,37 @@ class DashboardScreen extends StatelessWidget {
         Row(
           children: [
             // Unit Selector
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppTheme.cardBorder)),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<int?>(
-                  value: auth.selectedUnitId,
-                  items: [
-                    if (isOwner)
-                      const DropdownMenuItem(value: null, child: Text('🏢 Konsolidasi Semua Unit')),
-                    ...context.watch<UsahaProvider>().getDaftarUsahaForUser(auth.currentUser?.unitAksesIds ?? [], isOwner).map((u) {
-                      return DropdownMenuItem<int?>(value: u.id, child: Text('📍 ${u.nama}'));
-                    }),
-                  ],
-                  onChanged: (val) => auth.setSelectedUnit(val),
-                ),
-              ),
+            Builder(
+              builder: (context) {
+                final accessible = context
+                    .watch<UsahaProvider>()
+                    .getDaftarUsahaForUser(auth.currentUser?.unitAksesIds ?? const [], isOwner);
+                final allowedValues = <int?>[
+                  if (isOwner) null,
+                  ...accessible.map((u) => u.id),
+                ];
+                final safeSelected = allowedValues.contains(auth.selectedUnitId)
+                    ? auth.selectedUnitId
+                    : (allowedValues.isNotEmpty ? allowedValues.first : null);
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppTheme.cardBorder)),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int?>(
+                      value: allowedValues.contains(safeSelected) ? safeSelected : null,
+                      hint: const Text('Pilih Unit'),
+                      items: [
+                        if (isOwner)
+                          const DropdownMenuItem<int?>(value: null, child: Text('🏢 Konsolidasi Semua Unit')),
+                        ...accessible.map((u) {
+                          return DropdownMenuItem<int?>(value: u.id, child: Text('📍 ${u.nama}'));
+                        }),
+                      ],
+                      onChanged: (val) => auth.setSelectedUnit(val),
+                    ),
+                  ),
+                );
+              },
             ),
             const SizedBox(width: 12),
             Stack(

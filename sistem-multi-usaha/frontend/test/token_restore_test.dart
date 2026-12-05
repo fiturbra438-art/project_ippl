@@ -75,4 +75,18 @@ void main() {
     expect(provider.isAuthenticated, false);
     expect(store.value, null);
   });
+
+  test('restoreSession auto-selects first accessible unit for admin_gudang', () async {
+    final store = _FakeStore()..value = 'token-gudang';
+    TokenStorage.store = store;
+
+    final provider = AuthProvider(
+      get: (_) async => _me(peran: 'admin_gudang', units: const [12, 15]),
+    );
+    await provider.restoreSession();
+
+    expect(provider.isAuthenticated, true);
+    expect(provider.currentUser?.role, UserRole.adminGudang);
+    expect(provider.selectedUnitId, 12);
+  });
 }

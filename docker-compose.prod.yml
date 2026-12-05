@@ -6,6 +6,9 @@ services:
 
   backend-ai:
     ports: !reset []
+    environment:
+      APP_ENV: production
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN wajib diatur eksplisit di production}
     networks:
       - internal_net
       - ai_egress_net

@@ -7,7 +7,9 @@ use axum::{
 use chrono::Local;
 use std::sync::Arc;
 
-use crate::auth::{accessible_unit_ids, ensure_roles, ensure_unit_access};
+use crate::auth::{
+    accessible_unit_ids, ensure_roles, ensure_unit_access, ensure_unit_access_with_executor,
+};
 use crate::models::{
     Claims, PermintaanStokModel, StatusPermintaanStok, StatusTransfer, StokOpnameModel,
     TransferStokModel,
@@ -125,6 +127,20 @@ pub async fn create_permintaan_stok(
     claims: Claims,
     Json(payload): Json<CreatePermintaanStokRequest>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "admin_gudang", "kasir"]) {
+        return err;
+    }
+    if payload.jumlah_diminta <= 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<PermintaanStokModel> {
+                status: "error".to_string(),
+                message: "Jumlah stok yang diminta harus lebih besar dari nol.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
     let owner_id = claims.owner_id;
     let pemohon = claims.sub.clone();
     if let Err(response) = ensure_unit_access(&state, &claims, payload.unit_id).await {
@@ -289,7 +305,7 @@ pub async fn list_stok_opname(
         Err(response) => return response.into_response(),
     };
 
-    let rows = sqlx::query_as::<_, (i32, i32, i32, i32, String, String, i32, i32, i32, Option<String>, chrono::NaiveDate)>(
+    let rows = sqlx::query_as::<_, (i32, i32, i32, Option<i32>, String, String, i32, i32, i32, Option<String>, chrono::NaiveDate)>(
         "SELECT id, owner_id, unit_id, product_id, nama_unit, nama_produk, stok_sistem, stok_fisik, selisih, alasan, tanggal
          FROM stock_opnames
          WHERE owner_id = $1 AND unit_id = ANY($2)
@@ -307,7 +323,7 @@ pub async fn list_stok_opname(
                 id: r.0 as i64,
                 owner_id: r.1 as i64,
                 unit_id: r.2 as i64,
-                product_id: r.3 as i64,
+                product_id: r.3.unwrap_or(0) as i64,
                 nama_unit: r.4,
                 nama_produk: r.5,
                 stok_sistem: r.6,
@@ -417,38 +433,118 @@ pub async fn create_stok_opname(
                 .into_response()
         }
     };
-    let stok_sistem: i32 =
-        sqlx::query_scalar("SELECT qty FROM inventories WHERE unit_id = $1 AND product_id = $2")
-            .bind(payload.unit_id as i32)
-            .bind(payload.product_id as i32)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi stok opname: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<StokOpnameModel> {
+                    status: "error".to_string(),
+                    message: "Gagal memproses stok opname.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
 
-    let selisih = payload.stok_fisik - stok_sistem;
+    let inv_row: Option<(i32, i32)> = match sqlx::query_as(
+        "SELECT qty, reserved_qty
+         FROM inventories
+         WHERE unit_id = $1 AND product_id = $2
+         FOR UPDATE",
+    )
+    .bind(payload.unit_id as i32)
+    .bind(payload.product_id as i32)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(row) => row,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengunci inventori untuk opname: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<StokOpnameModel> {
+                    status: "error".to_string(),
+                    message: "Gagal memeriksa stok inventori.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
 
-    let update_result =
-        sqlx::query("UPDATE inventories SET qty = $1 WHERE unit_id = $2 AND product_id = $3")
-            .bind(payload.stok_fisik)
-            .bind(payload.unit_id as i32)
-            .bind(payload.product_id as i32)
-            .execute(&state.db)
-            .await;
-    if let Err(e) = update_result {
+    let Some((stok_sistem, reserved_qty)) = inv_row else {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::NOT_FOUND,
             Json(ApiResponse::<StokOpnameModel> {
                 status: "error".to_string(),
-                message: format!("Gagal memperbarui stok: {}", e),
+                message: "Inventori produk tidak ditemukan pada unit.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    };
+
+    if payload.stok_fisik < reserved_qty {
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<StokOpnameModel> {
+                status: "error".to_string(),
+                message: format!(
+                    "Stok fisik ({}) tidak boleh lebih kecil dari stok yang sedang direservasi transfer ({}).",
+                    payload.stok_fisik, reserved_qty
+                ),
                 data: None,
             }),
         )
             .into_response();
     }
 
-    // Catat ke tabel `stock_opnames`
+    let selisih = payload.stok_fisik - stok_sistem;
+
+    let update_result = sqlx::query(
+        "UPDATE inventories
+         SET qty = $1
+         WHERE unit_id = $2 AND product_id = $3 AND $1 >= reserved_qty",
+    )
+    .bind(payload.stok_fisik)
+    .bind(payload.unit_id as i32)
+    .bind(payload.product_id as i32)
+    .execute(&mut *tx)
+    .await;
+    match update_result {
+        Ok(res) if res.rows_affected() == 1 => {}
+        Ok(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(ApiResponse::<StokOpnameModel> {
+                    status: "error".to_string(),
+                    message: "Stok fisik bentrok dengan reservasi transfer aktif.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memperbarui stok opname: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<StokOpnameModel> {
+                    status: "error".to_string(),
+                    message: "Gagal memperbarui stok inventori.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    // Catat ke tabel `stock_opnames` dalam transaksi yang sama
     let row: Result<(i32,), sqlx::Error> = sqlx::query_as(
         "INSERT INTO stock_opnames (owner_id, unit_id, product_id, nama_unit, nama_produk, stok_sistem, stok_fisik, selisih, alasan, tanggal)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_DATE)
@@ -463,11 +559,24 @@ pub async fn create_stok_opname(
     .bind(payload.stok_fisik)
     .bind(selisih)
     .bind(&payload.alasan)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await;
 
     match row {
         Ok(r) => {
+            if let Err(e) = tx.commit().await {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal commit transaksi stok opname: {}", e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<StokOpnameModel> {
+                        status: "error".to_string(),
+                        message: "Gagal menyelesaikan penyimpanan stok opname.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
             let new_opname = StokOpnameModel {
                 id: r.0 as i64,
                 owner_id,
@@ -491,15 +600,19 @@ pub async fn create_stok_opname(
                 }),
             ).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<StokOpnameModel> {
-                status: "error".to_string(),
-                message: format!("Gagal menyimpan opname: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal menyimpan opname: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<StokOpnameModel> {
+                    status: "error".to_string(),
+                    message: "Gagal menyimpan rekonsiliasi stok opname.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -868,7 +981,10 @@ pub async fn update_status_transfer(
             _ => unreachable!(),
         };
         for unit_id in required_units {
-            if let Err(response) = ensure_unit_access(&state, &claims, *unit_id as i64).await {
+            if let Err(response) =
+                ensure_unit_access_with_executor(&mut *tx, &state.metrics, &claims, *unit_id as i64)
+                    .await
+            {
                 return Err((response.status(), "Akses unit untuk memproses transfer ditolak.".to_string()));
             }
         }

@@ -9,6 +9,9 @@ services:
     dns:
       - 1.1.1.1
       - 8.8.8.8
+    environment:
+      APP_ENV: production
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://multi-usaha.my.id,https://www.multi-usaha.my.id,http://localhost:8000}
     networks:
       - internal_net
       - tunnel_egress_net
@@ -22,6 +25,7 @@ services:
     environment:
       APP_ENV: production
       TRUST_PROXY_HEADERS: "true"
+      TRUST_CLOUDFLARE_HEADERS: "true"
       CORS_ORIGIN: ${CORS_ORIGIN:-https://multi-usaha.my.id,https://www.multi-usaha.my.id,http://localhost:8000}
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
     networks:

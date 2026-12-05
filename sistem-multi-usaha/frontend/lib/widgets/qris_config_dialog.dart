@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/qris_models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import 'qris_quick_charge_dialog.dart';
 
 class QrisConfigDialog extends StatefulWidget {
   final int unitId;
@@ -22,14 +25,22 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
   final _qrisCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _otpCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
   int _pollIntervalSecs = 6;
 
   UnitQrisConfigModel? _config;
+  final _imagePicker = ImagePicker();
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isUploadingImage = false;
+  bool _isLoggingInEmail = false;
   bool _isRequestingOtp = false;
   bool _isVerifyingOtp = false;
   bool _isDisconnecting = false;
+  bool _showManualQrisField = false;
+  bool _useEmailLogin = true;
+  bool _obscurePassword = true;
   String? _errorMsg;
   String? _successMsg;
   int _otpCooldown = 0;
@@ -47,6 +58,8 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
     _qrisCtrl.dispose();
     _phoneCtrl.dispose();
     _otpCtrl.dispose();
+    _emailCtrl.dispose();
+    _passwordCtrl.dispose();
     super.dispose();
   }
 
@@ -135,6 +148,64 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
     }
   }
 
+  Future<void> _pickAndUploadQrisImage() async {
+    setState(() {
+      _errorMsg = null;
+      _successMsg = null;
+    });
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 95,
+      );
+      if (picked == null || !mounted) return;
+
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      if (bytes.isEmpty) {
+        setState(() => _errorMsg = 'File gambar QRIS kosong.');
+        return;
+      }
+      if (bytes.length > 6 * 1024 * 1024) {
+        setState(() => _errorMsg = 'Ukuran gambar terlalu besar (maksimal 6 MB).');
+        return;
+      }
+
+      setState(() => _isUploadingImage = true);
+
+      final res = await ApiService.post(
+        '/usaha/${widget.unitId}/qris-config/upload-image',
+        {'image_base64': base64Encode(bytes)},
+        timeout: const Duration(seconds: 30),
+      );
+      if (!mounted) return;
+
+      if (res != null && res['status'] == 'success' && res['data'] != null) {
+        setState(() {
+          _config = UnitQrisConfigModel.fromJson(
+            Map<String, dynamic>.from(res['data'] as Map),
+          );
+          _qrisCtrl.clear();
+          _successMsg = res['message'] as String? ?? 'QRIS berhasil dibaca dari gambar & disimpan!';
+          _isUploadingImage = false;
+        });
+      } else {
+        setState(() {
+          _errorMsg = res?['message'] as String? ?? 'Gagal membaca QRIS dari gambar.';
+          _isUploadingImage = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMsg = 'Gagal memilih/mengunggah gambar QRIS: $e';
+        _isUploadingImage = false;
+      });
+    }
+  }
+
   Future<void> _requestOtp() async {
     // Jika user baru mengetik nomor HP tapi belum klik Simpan, simpan dulu otomatis
     if (_phoneCtrl.text.trim().isNotEmpty || _qrisCtrl.text.trim().isNotEmpty) {
@@ -209,6 +280,50 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
       setState(() {
         _errorMsg = res?['message'] as String? ?? 'Verifikasi OTP gagal.';
         _isVerifyingOtp = false;
+      });
+    }
+  }
+
+  Future<void> _loginWithEmail() async {
+    final email = _emailCtrl.text.trim();
+    final password = _passwordCtrl.text;
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() => _errorMsg = 'Masukkan email akun GoBiz yang valid.');
+      return;
+    }
+    if (password.isEmpty) {
+      setState(() => _errorMsg = 'Masukkan password akun GoBiz.');
+      return;
+    }
+
+    setState(() {
+      _isLoggingInEmail = true;
+      _errorMsg = null;
+      _successMsg = null;
+    });
+
+    final res = await ApiService.post(
+      '/usaha/${widget.unitId}/qris-config/login-email',
+      {'email': email, 'password': password},
+      timeout: const Duration(seconds: 25),
+    );
+    if (!mounted) return;
+
+    if (res != null && res['status'] == 'success') {
+      if (res['data'] != null) {
+        _config = UnitQrisConfigModel.fromJson(
+          Map<String, dynamic>.from(res['data'] as Map),
+        );
+      }
+      _passwordCtrl.clear();
+      setState(() {
+        _successMsg = res['message'] as String? ?? 'Akun GoBiz berhasil terhubung!';
+        _isLoggingInEmail = false;
+      });
+    } else {
+      setState(() {
+        _errorMsg = res?['message'] as String? ?? 'Login GoBiz via Email gagal.';
+        _isLoggingInEmail = false;
       });
     }
   }
@@ -394,110 +509,358 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                         ),
                       ),
                     ],
+                    if (_config?.qrisConfigured == true) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.accentGreen,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: () {
+                            final navigator = Navigator.of(context);
+                            navigator.pop();
+                            showDialog<void>(
+                              context: navigator.context,
+                              builder: (_) => QrisQuickChargeDialog(
+                                unitId: widget.unitId,
+                                unitName: widget.unitName,
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.qr_code_rounded, size: 18),
+                          label: const Text(
+                            'Tagih via QRIS (Tentukan Nominal)',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     const Text(
-                      '1. String QRIS Statis Cabang',
+                      '1. Gambar QRIS Cabang (GoPay Merchant / QRIS)',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       _config?.qrisConfigured == true
-                          ? 'Tersimpan: ${_config!.qrisPreview} (kosongkan jika tidak ingin mengubah)'
-                          : 'Scan gambar QRIS GoPay Merchant Anda dengan QR scanner, lalu tempel teks hasil scan (diawali 000201...).',
+                          ? 'QRIS sudah tersimpan (${_config!.qrisPreview}). Upload gambar baru jika ingin mengganti.'
+                          : 'Pilih/upload foto atau gambar QRIS (PNG/JPG) dari GoPay Merchant — sistem membaca kode QRIS secara otomatis tanpa perlu ketik.',
                       style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
                     ),
                     const SizedBox(height: 8),
-                    TextField(
-                      controller: _qrisCtrl,
-                      maxLines: 3,
-                      style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
-                      decoration: InputDecoration(
-                        hintText: '00020101021126...5802ID...6304XXXX',
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                        isDense: true,
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: (_isUploadingImage || _isSaving)
+                            ? null
+                            : _pickAndUploadQrisImage,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.primaryBlue,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        icon: _isUploadingImage
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded, size: 18),
+                        label: Text(
+                          _isUploadingImage
+                              ? 'Membaca QRIS dari Gambar...'
+                              : (_config?.qrisConfigured == true
+                                  ? 'Ganti Gambar QRIS (PNG / JPG)'
+                                  : 'Upload Gambar QRIS (PNG / JPG)'),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(
+                          () => _showManualQrisField = !_showManualQrisField,
+                        ),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          minimumSize: const Size(0, 30),
+                        ),
+                        icon: Icon(
+                          _showManualQrisField
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _showManualQrisField
+                              ? 'Sembunyikan input teks manual'
+                              : 'Atau tempel teks QRIS manual (opsional)',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                    if (_showManualQrisField) ...[
+                      const SizedBox(height: 4),
+                      TextField(
+                        controller: _qrisCtrl,
+                        maxLines: 3,
+                        style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                        decoration: InputDecoration(
+                          hintText: '00020101021126...5802ID...6304XXXX',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _isSaving ? null : _saveConfig,
+                          icon: const Icon(Icons.save_outlined, size: 16),
+                          label: const Text('Simpan Teks QRIS Manual'),
+                        ),
+                      ),
+                    ],
+                    const Divider(height: 24),
                     const Text(
-                      '2. Nomor HP Akun GoBiz (Login OTP SMS)',
+                      '2. Hubungkan Akun GoBiz (Pemantauan Otomatis)',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 4),
-                    if (_config?.gobizPhoneMasked != null)
-                      Text(
-                        'Nomor tersimpan: ${_config!.gobizPhoneMasked}',
-                        style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                      ),
-                    const SizedBox(height: 8),
-                    Row(
+                    const Text(
+                      'Opsional — hubungkan akun GoBiz agar pembayaran QRIS otomatis terdeteksi lunas. Tanpa ini pun QRIS tetap bisa dipakai (konfirmasi manual).',
+                      style: TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
                       children: [
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: _phoneCtrl,
-                            keyboardType: TextInputType.phone,
-                            decoration: InputDecoration(
-                              labelText: 'Nomor HP GoBiz',
-                              hintText: '08123456789',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                              isDense: true,
-                            ),
+                        ChoiceChip(
+                          avatar: Icon(
+                            Icons.email_outlined,
+                            size: 15,
+                            color: _useEmailLogin ? AppTheme.primaryBlue : AppTheme.textSecondary,
                           ),
+                          label: const Text('Email & Password'),
+                          selected: _useEmailLogin,
+                          selectedColor: AppTheme.lightBlueBg,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(() {
+                            _useEmailLogin = true;
+                            _errorMsg = null;
+                          }),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            value: _pollIntervalSecs,
-                            decoration: InputDecoration(
-                              labelText: 'Poll (dtk)',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                              isDense: true,
-                            ),
-                            items: const [
-                              DropdownMenuItem(value: 6, child: Text('6 dtk')),
-                              DropdownMenuItem(value: 8, child: Text('8 dtk')),
-                              DropdownMenuItem(value: 10, child: Text('10 dtk')),
-                              DropdownMenuItem(value: 15, child: Text('15 dtk')),
-                            ],
-                            onChanged: (v) {
-                              if (v != null) setState(() => _pollIntervalSecs = v);
-                            },
+                        ChoiceChip(
+                          avatar: Icon(
+                            Icons.sms_outlined,
+                            size: 15,
+                            color: !_useEmailLogin ? AppTheme.primaryBlue : AppTheme.textSecondary,
                           ),
+                          label: const Text('Nomor HP (OTP)'),
+                          selected: !_useEmailLogin,
+                          selectedColor: AppTheme.lightBlueBg,
+                          showCheckmark: false,
+                          onSelected: (_) => setState(() {
+                            _useEmailLogin = false;
+                            _errorMsg = null;
+                          }),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _isSaving ? null : _saveConfig,
-                        icon: _isSaving
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.save_outlined, size: 16),
-                        label: const Text('Simpan QRIS & Nomor HP'),
+                    if (_useEmailLogin) ...[
+                      TextField(
+                        controller: _emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: InputDecoration(
+                          labelText: 'Email Akun GoBiz',
+                          hintText: 'nama@email.com',
+                          prefixIcon: const Icon(Icons.email_outlined, size: 18),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
                       ),
-                    ),
-                    const Divider(height: 24),
-                    const Text(
-                      '3. Verifikasi Akun GoBiz (Pemantauan Otomatis)',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Setiap tagihan QRIS otomatis memakai kode unik (+Rp 1–99) agar mutasi GoBiz terdeteksi akurat.',
-                      style: TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: (_isRequestingOtp || _otpCooldown > 0) ? null : _requestOtp,
-                            icon: _isRequestingOtp
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _passwordCtrl,
+                        obscureText: _obscurePassword,
+                        decoration: InputDecoration(
+                          labelText: 'Password GoBiz',
+                          prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_rounded,
+                              size: 18,
+                            ),
+                            onPressed: () =>
+                                setState(() => _obscurePassword = !_obscurePassword),
+                          ),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _isLoggingInEmail ? null : _loginWithEmail,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppTheme.accentGreen,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              icon: _isLoggingInEmail
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.login_rounded, size: 16),
+                              label: Text(
+                                _isLoggingInEmail
+                                    ? 'Menghubungkan GoBiz...'
+                                    : 'Login & Hubungkan GoBiz',
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                          if (_config?.isConnected == true) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _isDisconnecting ? null : _disconnect,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                side: const BorderSide(color: Color(0xFFFCA5A5)),
+                              ),
+                              icon: const Icon(Icons.link_off_rounded, size: 16),
+                              label: const Text('Putuskan'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ] else ...[
+                      if (_config?.gobizPhoneMasked != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Nomor tersimpan: ${_config!.gobizPhoneMasked}',
+                            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                          ),
+                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: _phoneCtrl,
+                              keyboardType: TextInputType.phone,
+                              decoration: InputDecoration(
+                                labelText: 'Nomor HP GoBiz',
+                                hintText: '08123456789',
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: DropdownButtonFormField<int>(
+                              value: const [5, 6, 8, 10, 15].contains(_pollIntervalSecs)
+                                  ? _pollIntervalSecs
+                                  : 6,
+                              decoration: InputDecoration(
+                                labelText: 'Poll (dtk)',
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                isDense: true,
+                              ),
+                              items: const [
+                                DropdownMenuItem(value: 5, child: Text('5 dtk')),
+                                DropdownMenuItem(value: 6, child: Text('6 dtk')),
+                                DropdownMenuItem(value: 8, child: Text('8 dtk')),
+                                DropdownMenuItem(value: 10, child: Text('10 dtk')),
+                                DropdownMenuItem(value: 15, child: Text('15 dtk')),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _pollIntervalSecs = v);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: (_isRequestingOtp || _otpCooldown > 0) ? null : _requestOtp,
+                              icon: _isRequestingOtp
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.sms_rounded, size: 16),
+                              label: Text(
+                                _otpCooldown > 0
+                                    ? 'Kirim Ulang (${_otpCooldown}s)'
+                                    : 'Kirim OTP',
+                              ),
+                            ),
+                          ),
+                          if (_config?.isConnected == true) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _isDisconnecting ? null : _disconnect,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                side: const BorderSide(color: Color(0xFFFCA5A5)),
+                              ),
+                              icon: const Icon(Icons.link_off_rounded, size: 16),
+                              label: const Text('Putuskan'),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _otpCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: 'Kode OTP GoBiz',
+                                hintText: 'Masukkan kode OTP',
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton(
+                            onPressed: _isVerifyingOtp ? null : _verifyOtp,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.accentGreen,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            ),
+                            child: _isVerifyingOtp
                                 ? const SizedBox(
                                     width: 14,
                                     height: 14,
@@ -506,64 +869,11 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                                       color: Colors.white,
                                     ),
                                   )
-                                : const Icon(Icons.sms_rounded, size: 16),
-                            label: Text(
-                              _otpCooldown > 0
-                                  ? 'Kirim Ulang (${_otpCooldown}s)'
-                                  : 'Kirim OTP SMS',
-                            ),
-                          ),
-                        ),
-                        if (_config?.isConnected == true) ...[
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: _isDisconnecting ? null : _disconnect,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFFDC2626),
-                              side: const BorderSide(color: Color(0xFFFCA5A5)),
-                            ),
-                            icon: const Icon(Icons.link_off_rounded, size: 16),
-                            label: const Text('Putuskan'),
+                                : const Text('Verifikasi'),
                           ),
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _otpCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'Kode OTP SMS GoBiz',
-                              hintText: 'Masukkan kode OTP',
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton(
-                          onPressed: _isVerifyingOtp ? null : _verifyOtp,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.accentGreen,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                          ),
-                          child: _isVerifyingOtp
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Text('Verifikasi'),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ],
                 ),
               ),

@@ -13,7 +13,7 @@ use tokio::sync::{Barrier, OnceCell};
 static CLUSTER: OnceCell<Result<TestCluster, String>> = OnceCell::const_new();
 static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(1);
 static COMPLETED_TESTS: AtomicUsize = AtomicUsize::new(0);
-const TOTAL_SUITE_TESTS: usize = 13;
+const TOTAL_SUITE_TESTS: usize = 17;
 
 const TEST_JWT_SECRET: &str = "integration_test_jwt_secret_minimum_32_characters_safe";
 
@@ -1860,7 +1860,7 @@ async fn test_11_zero_total_checkout_rejected() {
         .bearer_auth(&token)
         .json(&json!({
             "unit_id": unit,
-            "items": [ { "produk_id": prod, "jumlah": 1, "tipe": "barang", "harga_satuan": 0.0 } ],
+            "items": [ { "produk_id": prod, "jumlah": 1, "tipe": "barang", "diskon": 10_000.0 } ],
             "metode_pembayaran": "Tunai"
         }))
         .send()
@@ -2114,10 +2114,21 @@ async fn test_13_qris_gobiz_per_unit_unique_code_and_atomic_checkout() {
         .unwrap();
     assert_eq!(cancel2.status(), StatusCode::OK);
 
-    let pay_cancelled = h
+    // Kasir dilarang melakukan konfirmasi manual override (hanya owner/manager)
+    let kasir_manual = h
         .client
         .post(format!("{}/api/pos/qris/{code2}/confirm-manual", h.base_url))
         .bearer_auth(&kasir_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(kasir_manual.status(), StatusCode::FORBIDDEN);
+
+    let pay_cancelled = h
+        .client
+        .post(format!("{}/api/pos/qris/{code2}/confirm-manual", h.base_url))
+        .bearer_auth(&owner_token)
         .json(&json!({}))
         .send()
         .await
@@ -2162,6 +2173,1031 @@ async fn test_13_qris_gobiz_per_unit_unique_code_and_atomic_checkout() {
     .await
     .unwrap();
     assert_eq!(non_tunai, rust_decimal::Decimal::from(40_000));
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_14_critical_security_and_stock_integrity() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_14_critical_security_and_stock_integrity").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner = h.create_owner("Owner Crit", "owner.crit@test.local").await;
+    let u1 = h.create_unit(owner, "Toko Utama").await;
+    let u2 = h.create_unit(owner, "Gudang Cabang").await;
+    let prod = h
+        .create_product_with_stock(owner, u1, "CRT-01", "Kopi Arabika", 10_000, 50_000, 10)
+        .await;
+    let kasir = h
+        .create_employee(
+            owner,
+            "Kasir Crit",
+            "kasir.crit@test.local",
+            "PasswordKuat123!",
+            "kasir",
+            &[u1],
+        )
+        .await;
+    let auditor = h
+        .create_employee(
+            owner,
+            "Auditor Crit",
+            "auditor.crit@test.local",
+            "PasswordKuat123!",
+            "auditor",
+            &[u1],
+        )
+        .await;
+    let t_owner = h.token_for("owner.crit@test.local", owner, "owner", owner);
+    let t_kasir = h.token_for("kasir.crit@test.local", kasir, "kasir", owner);
+    let t_auditor = h.token_for("auditor.crit@test.local", auditor, "auditor", owner);
+
+    // 1. Critical #1: Upgrade tier gratis tanpa X-Billing-Token ditolak (402 Payment Required)
+    let free_upgrade = h
+        .client
+        .post(format!("{}/api/auth/owner/upgrade-tier", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "paket_baru": "enterprise" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(free_upgrade.status(), StatusCode::PAYMENT_REQUIRED);
+
+    // 2. Critical #5: GET /api/karyawan wajib mengembalikan unit_akses_ids tidak kosong
+    let emps: Value = h
+        .client
+        .get(format!("{}/api/karyawan", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let kasir_row = emps["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["email"] == "kasir.crit@test.local")
+        .expect("karyawan kasir wajib ditemukan");
+    assert_eq!(kasir_row["unit_akses_ids"], json!([u1]));
+
+    // 3. Critical #2: Auditor dilarang checkout POS (403)
+    let aud_checkout = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_auditor)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{ "produk_id": prod, "jumlah": 1, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(aud_checkout.status(), StatusCode::FORBIDDEN);
+
+    // 4. Critical #3: Keranjang duplikat item melebihi stok (8 + 8 > 10) ditolak (400)
+    let dup_checkout = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [
+                { "produk_id": prod, "jumlah": 8, "tipe": "barang" },
+                { "produk_id": prod, "jumlah": 8, "tipe": "barang" }
+            ],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_checkout.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.get_stock(u1, prod).await, (10, 0));
+
+    // 5. Critical #2: Manipulasi harga_satuan katalog (1.0 vs DB 50.000) diabaikan -> tetap 50.000
+    let tamper_resp = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{ "produk_id": prod, "jumlah": 1, "tipe": "barang", "harga_satuan": 1.0 }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tamper_resp.status(), StatusCode::CREATED);
+    let tamper_body: Value = tamper_resp.json().await.unwrap();
+    assert_eq!(tamper_body["data"]["jumlah"].as_f64(), Some(50_000.0));
+    assert_eq!(h.get_stock(u1, prod).await, (9, 0));
+
+    // 6. Critical #3: Reserved qty transfer (6 dari 9 -> bebas 3) dihormati oleh POS & Opname
+    let tr_resp: Value = h
+        .client
+        .post(format!("{}/api/gudang/transfer", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_asal_id": u1,
+            "unit_tujuan_id": u2,
+            "produk_id": prod,
+            "jumlah": 6
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tr_id = tr_resp["data"]["id"].as_i64().expect("transfer id");
+    let approve = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(u1, prod).await, (9, 6));
+
+    // Checkout 4 unit (> 3 bebas) ditolak 400
+    let over_reserved = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{ "produk_id": prod, "jumlah": 4, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(over_reserved.status(), StatusCode::BAD_REQUEST);
+
+    // Stok opname < reserved_qty (4 < 6) ditolak 409 Conflict
+    let bad_opname = h
+        .client
+        .post(format!("{}/api/gudang/opname", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u1,
+            "product_id": prod,
+            "stok_fisik": 4,
+            "alasan": "Tes di bawah reservasi"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_opname.status(), StatusCode::CONFLICT);
+    assert_eq!(h.get_stock(u1, prod).await, (9, 6));
+
+    // 7. Critical #6: Endpoint AI tak terdaftar (/api/ai/docs) ditolak 404,
+    //    dan path traversal mentah over-the-wire (/api/ai/%2e%2e/openapi.json) ditolak 400
+    let unlisted_ai = h
+        .client
+        .get(format!("{}/api/ai/docs", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlisted_ai.status(), StatusCode::NOT_FOUND);
+
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let addr = h.base_url.trim_start_matches("http://");
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let raw_req = format!(
+            "GET /api/ai/%2e%2e/openapi.json HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(raw_req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let response_text = String::from_utf8_lossy(&buf);
+        assert!(
+            response_text.starts_with("HTTP/1.1 400 "),
+            "expected 400 Bad Request, got: {}",
+            response_text.lines().next().unwrap_or("")
+        );
+    }
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_15_phase2a_rbac_auth_lock_and_shift_concurrency() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_15_phase2a_rbac_auth_lock_and_shift_concurrency").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner = h.create_owner("Owner P2A", "owner.p2a@test.local").await;
+    let u1 = h.create_unit(owner, "Cabang Satu").await;
+    let u2 = h.create_unit(owner, "Cabang Dua").await;
+    let prod_u1 = h
+        .create_product_with_stock(owner, u1, "P2A-1", "Produk Cabang 1", 5_000, 15_000, 20)
+        .await;
+    let prod_u2 = h
+        .create_product_with_stock(owner, u2, "P2A-2", "Produk Cabang 2", 5_000, 15_000, 20)
+        .await;
+
+    let mgr_u1 = h
+        .create_employee(
+            owner,
+            "Manager U1",
+            "mgr.u1@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[u1],
+        )
+        .await;
+    let kasir_u2 = h
+        .create_employee(
+            owner,
+            "Kasir U2",
+            "kasir.u2@test.local",
+            "PasswordKuat123!",
+            "kasir",
+            &[u2],
+        )
+        .await;
+    let auditor_u1 = h
+        .create_employee(
+            owner,
+            "Auditor U1",
+            "aud.u1@test.local",
+            "PasswordKuat123!",
+            "auditor",
+            &[u1],
+        )
+        .await;
+
+    let t_owner = h.token_for("owner.p2a@test.local", owner, "owner", owner);
+    let t_mgr1 = h.token_for("mgr.u1@test.local", mgr_u1, "manager", owner);
+    let t_kasir2 = h.token_for("kasir.u2@test.local", kasir_u2, "kasir", owner);
+    let t_aud1 = h.token_for("aud.u1@test.local", auditor_u1, "auditor", owner);
+
+    // 1. High #15: 5 panggilan buka shift paralel -> tepat 1 sukses, 1 shift 'open' di DB
+    let mut shift_tasks = Vec::new();
+    for _ in 0..5 {
+        let client = h.client.clone();
+        let url = format!("{}/api/pos/shift/buka", h.base_url);
+        let tok = t_owner.clone();
+        shift_tasks.push(tokio::spawn(async move {
+            client
+                .post(url)
+                .bearer_auth(tok)
+                .json(&json!({ "unit_id": u1, "modal_awal": 100_000.0 }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    let mut open_ok = 0usize;
+    for task in shift_tasks {
+        if task.await.unwrap().is_success() {
+            open_ok += 1;
+        }
+    }
+    assert_eq!(open_ok, 1, "hanya 1 shift open yang boleh terbentuk paralel");
+    let open_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cashier_shifts WHERE unit_id = $1 AND status = 'open'",
+    )
+    .bind(u1 as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(open_count, 1);
+
+    // 2. High #9: 12 request paralel PATCH transfer status tidak memicu SQLx pool deadlock
+    let tr_body: Value = h
+        .client
+        .post(format!("{}/api/gudang/transfer", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_asal_id": u1,
+            "unit_tujuan_id": u2,
+            "produk_id": prod_u1,
+            "jumlah": 5
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tr_id = tr_body["data"]["id"].as_i64().expect("transfer id");
+    let mut tr_tasks = Vec::new();
+    for _ in 0..12 {
+        let client = h.client.clone();
+        let url = format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url);
+        let tok = t_owner.clone();
+        tr_tasks.push(tokio::spawn(async move {
+            client
+                .patch(url)
+                .bearer_auth(tok)
+                .json(&json!({ "status": "disetujui" }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    let mut approved_ok = 0usize;
+    for task in tr_tasks {
+        let st = task.await.unwrap();
+        if st == StatusCode::OK {
+            approved_ok += 1;
+        } else {
+            assert_eq!(st, StatusCode::CONFLICT);
+        }
+    }
+    assert_eq!(approved_ok, 1);
+
+    // 3. High #11: RBAC lintas modul
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/audit-logs", h.base_url))
+            .bearer_auth(&t_kasir2)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .post(format!("{}/api/ai/chat", h.base_url))
+            .bearer_auth(&t_kasir2)
+            .json(&json!({ "message": "Lihat omzet seluruh cabang" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/ai/conversations", h.base_url))
+            .bearer_auth(&t_kasir2)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/ai/reallocation", h.base_url))
+            .bearer_auth(&t_kasir2)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .post(format!("{}/api/gudang/permintaan", h.base_url))
+            .bearer_auth(&t_aud1)
+            .json(&json!({
+                "unit_id": u1,
+                "nama_produk": "Kopi",
+                "jumlah_diminta": 5,
+                "alasan": "Test"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .post(format!("{}/api/pos/rental/return", h.base_url))
+            .bearer_auth(&t_aud1)
+            .json(&json!({ "order_id": 1 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .post(format!("{}/api/gudang/permintaan", h.base_url))
+            .bearer_auth(&t_owner)
+            .json(&json!({
+                "unit_id": u1,
+                "nama_produk": "Kopi",
+                "jumlah_diminta": 0,
+                "alasan": "Invalid"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.client
+            .put(format!("{}/api/karyawan/{kasir_u2}", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .json(&json!({ "nama": "Hack" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .delete(format!("{}/api/karyawan/{kasir_u2}", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .delete(format!("{}/api/produk/{prod_u2}", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .delete(format!("{}/api/produk/{prod_u1}", h.base_url))
+            .bearer_auth(&t_owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        h.client
+            .delete(format!("{}/api/produk/999999", h.base_url))
+            .bearer_auth(&t_owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // 4. High #10: AI chat fallback 404 conversation_id TIDAK memotong kuota AI
+    let quota_before: i32 = sqlx::query_scalar("SELECT sisa_kuota_ai FROM users WHERE id = $1")
+        .bind(owner as i32)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    let bad_conv = h
+        .client
+        .post(format!("{}/api/ai/chat", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "message": "Halo", "conversation_id": 999999 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_conv.status(), StatusCode::NOT_FOUND);
+    let quota_after: i32 = sqlx::query_scalar("SELECT sisa_kuota_ai FROM users WHERE id = $1")
+        .bind(owner as i32)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(quota_after, quota_before);
+
+    // 5. High #12: Pending registration takeover protection, resend-otp password check, & atomic verify-2fa
+    let victim_hash = bcrypt::hash("PasswordAsli123!", 4).unwrap();
+    sqlx::query(
+        "INSERT INTO users (nama, email, password_hash, role, aktif, nama_perusahaan, tier, kuota_unit_usaha, sisa_kuota_ai, is_2fa_active, otp_code, otp_expires_at)
+         VALUES ('Korban Pending', 'pending.p2a@test.local', $1, 'owner', false, 'Usaha Korban', 'free', 2, 20, true, '654321', now() + interval '4 minutes')",
+    )
+    .bind(&victim_hash)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // Penyerang mencoba daftar ulang dengan password berbeda saat OTP masih aktif -> hash & OTP korban tidak berubah
+    let attacker_reg = h
+        .client
+        .post(format!("{}/api/auth/owner/register", h.base_url))
+        .json(&json!({
+            "nama": "Penyerang",
+            "email": "pending.p2a@test.local",
+            "password": "PasswordPenyerang999!",
+            "nama_bisnis_induk": "Usaha Palsu"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(attacker_reg.status(), StatusCode::CREATED);
+    let (after_hash, after_otp): (String, String) = sqlx::query_as(
+        "SELECT password_hash, otp_code FROM users WHERE email = 'pending.p2a@test.local'",
+    )
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(after_hash, victim_hash);
+    assert_eq!(after_otp, "654321");
+
+    // Resend OTP tanpa password ditolak 400
+    let resend_no_pw = h
+        .client
+        .post(format!("{}/api/auth/owner/resend-otp", h.base_url))
+        .json(&json!({ "email": "pending.p2a@test.local" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resend_no_pw.status(), StatusCode::BAD_REQUEST);
+
+    // Verifikasi 2FA paralel dengan OTP benar -> hanya 1 yang lulus (single-use atomik)
+    let mut otp_tasks = Vec::new();
+    for _ in 0..4 {
+        let client = h.client.clone();
+        let url = format!("{}/api/auth/owner/verify-2fa", h.base_url);
+        otp_tasks.push(tokio::spawn(async move {
+            client
+                .post(url)
+                .json(&json!({
+                    "email": "pending.p2a@test.local",
+                    "password": "PasswordAsli123!",
+                    "code_otp": "654321"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    let mut otp_ok = 0usize;
+    for task in otp_tasks {
+        if task.await.unwrap() == StatusCode::OK {
+            otp_ok += 1;
+        }
+    }
+    assert_eq!(otp_ok, 1, "OTP 2FA hanya boleh dikonsumsi satu kali");
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_16_phase2b_qris_decimal_refund_and_hpp() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_16_phase2b_qris_decimal_refund_and_hpp").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner = h.create_owner("Owner P2B", "owner.p2b@test.local").await;
+    let unit = h.create_unit(owner, "Cabang P2B").await;
+    let barang = h
+        .create_product_with_stock(owner, unit, "BRG-1", "Kopi Bubuk", 10_000, 30_000, 10)
+        .await;
+    let kamera = h
+        .create_product_with_stock(owner, unit, "RNT-1", "Kamera DSLR", 50_000, 100_000, 5)
+        .await;
+    let t_owner = h.token_for("owner.p2b@test.local", owner, "owner", owner);
+
+    // 1. High #17: Float 1e30 dan 1e12 ditolak 400 (tidak jadi Rp 0 atau 500 SQL overflow)
+    for bad_num in [1e30_f64, 1e12_f64] {
+        let shift_bad = h
+            .client
+            .post(format!("{}/api/pos/shift/buka", h.base_url))
+            .bearer_auth(&t_owner)
+            .json(&json!({ "unit_id": unit, "modal_awal": bad_num }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(shift_bad.status(), StatusCode::BAD_REQUEST);
+
+        let prod_bad = h
+            .client
+            .post(format!("{}/api/produk", h.base_url))
+            .bearer_auth(&t_owner)
+            .json(&json!({
+                "unit_id": unit,
+                "sku": format!("BAD-{}", bad_num as u64),
+                "nama": "Bad Price",
+                "harga_beli": bad_num,
+                "harga_jual": 1000.0,
+                "stok": 1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prod_bad.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // 2. High #17: HPP historis tetap menggunakan harga_beli_saat_transaksi meski harga_beli produk diubah
+    let sale_barang: Value = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [{ "produk_id": barang, "jumlah": 2, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sale_barang["status"], "success");
+
+    // Naikkan harga_beli produk dari 10.000 -> 25.000
+    let upd = h
+        .client
+        .put(format!("{}/api/produk/{barang}", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "unit_id": unit, "harga_beli": 25_000.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd.status(), StatusCode::OK);
+
+    let lap: Value = h
+        .client
+        .get(format!("{}/api/laporan/keuangan?unit_id={unit}", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // 2 x 10.000 = 20.000 (bukan 2 x 25.000 = 50.000)
+    assert_eq!(lap["data"]["hpp"].as_f64(), Some(20_000.0));
+
+    // 3. High #17: Void transaksi rental memulihkan stok, membatalkan rental_service_orders, & mengurangi omzet unit
+    let omzet_before_rental: rust_decimal::Decimal =
+        sqlx::query_scalar("SELECT pendapatan_bulan_ini FROM business_units WHERE id = $1")
+            .bind(unit as i32)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    let sale_rental: Value = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [{ "produk_id": kamera, "jumlah": 2, "tipe": "rental", "durasi": 3, "unit_durasi": "jam" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rental_trx_id = sale_rental["data"]["id"].as_i64().expect("rental trx id");
+    assert_eq!(h.get_stock(unit, kamera).await.0, 3);
+
+    let void_rental = h
+        .client
+        .post(format!("{}/api/transaksi/{rental_trx_id}/refund", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "void": true,
+            "idempotency_key": "void-rental-p2b",
+            "alasan": "Batal sewa pelanggan"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(void_rental.status(), StatusCode::CREATED);
+    // Aset rental tidak otomatis menambah stok lewat /refund (sesuai kontrak test_05),
+    // namun order rental dibatalkan dan omzet bulan berjalan berkurang.
+    assert_eq!(h.get_stock(unit, kamera).await.0, 3);
+    // Order rental menjadi 'cancelled'
+    let order_status: String =
+        sqlx::query_scalar("SELECT status FROM rental_service_orders WHERE trx_id = $1")
+            .bind(rental_trx_id as i32)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(order_status, "cancelled");
+    // Omzet unit kembali ke sebelum rental
+    let omzet_after_void: rust_decimal::Decimal =
+        sqlx::query_scalar("SELECT pendapatan_bulan_ini FROM business_units WHERE id = $1")
+            .bind(unit as i32)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(omzet_after_void, omzet_before_rental);
+
+    // 4. High #13: Cancel sesi QRIS yang sudah expired ditolak 409 (status jadi 'expired')
+    let static_body = "00020101021126610014COM.GO-JEK.WWW01189360091431234567890210G1234567890303UMI51440014ID.CO.QRIS.WWW0215ID10200123456780303UMI5204581253033605802ID5912WARUNG MAJU6007JAKARTA6105123456304";
+    let static_qris = format!(
+        "{}{}",
+        static_body,
+        core_backend::qris_emv::crc16_ccitt(static_body.as_bytes())
+    );
+    let _ = h
+        .client
+        .put(format!("{}/api/usaha/{unit}/qris-config", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "qris_static_string": static_qris }))
+        .send()
+        .await
+        .unwrap();
+    let created_qris: Value = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [{ "produk_id": barang, "jumlah": 1, "tipe": "barang" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pcode = created_qris["data"]["payment_code"]
+        .as_str()
+        .expect("payment_code")
+        .to_string();
+    sqlx::query("UPDATE qris_payments SET expires_at = now() - interval '5 seconds' WHERE payment_code = $1")
+        .bind(&pcode)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let cancel_expired = h
+        .client
+        .post(format!("{}/api/pos/qris/{pcode}/cancel", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_expired.status(), StatusCode::CONFLICT);
+    let expired_status: String =
+        sqlx::query_scalar("SELECT status FROM qris_payments WHERE payment_code = $1")
+            .bind(&pcode)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(expired_status, "expired");
+
+    // 5. Mode Tagih via QRIS nominal persis (use_unique_code: false -> unique_code = 0)
+    let exact_res = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [{
+                "produk_id": null,
+                "nama": "Tagihan QRIS Meja 3",
+                "jumlah": 1,
+                "tipe": "jasa",
+                "harga_satuan": 50000.0
+            }],
+            "keterangan": "Tagihan QRIS Meja 3",
+            "use_unique_code": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exact_res.status(), StatusCode::CREATED);
+    let exact_json: Value = exact_res.json().await.unwrap();
+    assert_eq!(exact_json["data"]["unique_code"].as_i64(), Some(0));
+    assert_eq!(exact_json["data"]["total_amount"].as_f64(), Some(50000.0));
+    let exact_payload = exact_json["data"]["qris_payload"].as_str().unwrap_or("");
+    assert!(
+        exact_payload.contains("5405500005802ID"),
+        "QRIS dinamis nominal persis harus memuat tag 54=50000"
+    );
+
+    // Tagihan nominal persis yang sama secara bersamaan ditolak 409 Conflict
+    let dup_exact = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit,
+            "items": [{
+                "produk_id": null,
+                "nama": "Tagihan Duplikat",
+                "jumlah": 1,
+                "tipe": "jasa",
+                "harga_satuan": 50000.0
+            }],
+            "use_unique_code": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_exact.status(), StatusCode::CONFLICT);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_17_phase3_view_trigger_opname_and_manager_unit").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner = h.create_owner("Owner P3", "owner.p3@test.local").await;
+    // Upgrade ke Enterprise agar kuota unit cukup
+    sqlx::query("UPDATE users SET tier = 'enterprise' WHERE id = $1")
+        .bind(owner as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    let u1 = h.create_unit(owner, "Cabang View Test").await;
+    let p1 = h
+        .create_product_with_stock(owner, u1, "P3-1", "Produk Satu", 4_000, 10_000, 15)
+        .await;
+    let _p2 = h
+        .create_product_with_stock(owner, u1, "P3-2", "Produk Dua", 5_000, 12_000, 20)
+        .await;
+    let _p3 = h
+        .create_product_with_stock(owner, u1, "P3-3", "Produk Tiga", 6_000, 15_000, 25)
+        .await;
+
+    let t_owner = h.token_for("owner.p3@test.local", owner, "owner", owner);
+
+    // 1. Medium: view_ringkasan_unit_usaha tidak mengalami fan-out produk x transaksi
+    for nominal in [100_000_i64, 50_000_i64] {
+        sqlx::query(
+            "INSERT INTO transactions (unit_id, metode_bayar, total, status, tanggal)
+             VALUES ($1, 'Tunai', $2, 'selesai', now())",
+        )
+        .bind(u1 as i32)
+        .bind(rust_decimal::Decimal::from(nominal))
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    }
+
+    let (total_omzet, total_transaksi, total_item_terdaftar): (rust_decimal::Decimal, i64, i64) =
+        sqlx::query_as(
+            "SELECT total_omzet, total_transaksi, total_item_terdaftar FROM view_ringkasan_unit_usaha WHERE unit_id = $1",
+        )
+        .bind(u1 as i32)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        total_omzet,
+        rust_decimal::Decimal::from(150_000),
+        "total_omzet harus 150.000 (tidak dikalikan 3 produk)"
+    );
+    assert_eq!(
+        total_transaksi, 2,
+        "total_transaksi harus 2 (tidak dikalikan 3 produk)"
+    );
+    assert_eq!(
+        total_item_terdaftar, 3,
+        "total_item_terdaftar harus 3 (tidak dikalikan 2 transaksi)"
+    );
+
+    // 2. Medium: transaksi backdated bulan lampau tidak menghapus pendapatan_bulan_ini
+    sqlx::query(
+        "INSERT INTO transactions (unit_id, metode_bayar, total, status, tanggal)
+         VALUES ($1, 'Tunai', 75000, 'selesai', now() - interval '2 months')",
+    )
+    .bind(u1 as i32)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let omzet_bulan_ini: rust_decimal::Decimal =
+        sqlx::query_scalar("SELECT pendapatan_bulan_ini FROM business_units WHERE id = $1")
+            .bind(u1 as i32)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        omzet_bulan_ini,
+        rust_decimal::Decimal::from(150_000),
+        "transaksi backdated tidak boleh me-reset pendapatan_bulan_ini"
+    );
+
+    // 3. Medium: stok opname tetap dapat diambil saat produk terkait dihapus (product_id -> NULL)
+    let opname_res = h
+        .client
+        .post(format!("{}/api/gudang/opname", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u1,
+            "product_id": p1,
+            "stok_fisik": 14,
+            "alasan": "Selisih uji"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opname_res.status(), StatusCode::CREATED);
+
+    let del_prod = h
+        .client
+        .delete(format!("{}/api/produk/{p1}", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_prod.status(), StatusCode::OK);
+
+    let list_opname = h
+        .client
+        .get(format!("{}/api/gudang/opname?unit_id={u1}", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_opname.status(), StatusCode::OK);
+    let opname_json: Value = list_opname.json().await.unwrap();
+    let opname_rows = opname_json["data"].as_array().expect("data array");
+    assert_eq!(opname_rows.len(), 1);
+    assert_eq!(opname_rows[0]["product_id"].as_i64(), Some(0));
+
+    // 4. Medium: manager membuat unit baru -> otomatis mendapat akses user_units,
+    //    dan nama unit kosong ditolak 400
+    let mgr_id = h
+        .create_employee(
+            owner,
+            "Manager P3",
+            "mgr.p3@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[u1],
+        )
+        .await;
+    let t_mgr = h.token_for("mgr.p3@test.local", mgr_id, "manager", owner);
+
+    let blank_unit = h
+        .client
+        .post(format!("{}/api/usaha", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({
+            "nama": "   ",
+            "jenis_usaha": "Retail",
+            "lokasi": "Bandung",
+            "has_pos": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blank_unit.status(), StatusCode::BAD_REQUEST);
+
+    let created_by_mgr = h
+        .client
+        .post(format!("{}/api/usaha", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({
+            "nama": "Cabang Baru Manager",
+            "jenis_usaha": "Retail",
+            "lokasi": "Surabaya",
+            "has_pos": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created_by_mgr.status(), StatusCode::CREATED);
+    let created_json: Value = created_by_mgr.json().await.unwrap();
+    let new_unit_id = created_json["data"]["id"].as_i64().expect("new unit id");
+
+    let get_created = h
+        .client
+        .get(format!("{}/api/usaha/{new_unit_id}", h.base_url))
+        .bearer_auth(&t_mgr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        get_created.status(),
+        StatusCode::OK,
+        "manager harus otomatis punya akses ke unit yang baru dibuatnya"
+    );
 
     h.teardown().await;
 }

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.ai import ChatAiRequest
-from app.security import Claims, get_claims
+from app.security import Claims, ensure_roles, get_claims
 from app.services.insight_ai import (
     ConversationNotFound,
     ProviderUnavailable,
@@ -21,6 +21,7 @@ def chat_ai(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
+    ensure_roles(claims, ("owner", "manager", "auditor"))
     try:
         data = build_reply(db, claims, payload.chat_message(), payload.conversation_id)
     except QuotaExceeded:
@@ -37,6 +38,7 @@ def chat_ai(
 
 @router.get("/conversations")
 def list_conversations(claims: Claims = Depends(get_claims), db: Session = Depends(get_db)):
+    ensure_roles(claims, ("owner", "manager", "auditor"))
     rows = db.execute(text("""
         SELECT id, title, waktu_mulai AS created_at FROM chat_sessions
         WHERE owner_id = :owner_id ORDER BY id DESC LIMIT 100
@@ -47,6 +49,7 @@ def list_conversations(claims: Claims = Depends(get_claims), db: Session = Depen
 
 @router.get("/conversations/{conversation_id}/messages")
 def list_messages(conversation_id: int, claims: Claims = Depends(get_claims), db: Session = Depends(get_db)):
+    ensure_roles(claims, ("owner", "manager", "auditor"))
     owned = db.execute(text("""
         SELECT id FROM chat_sessions WHERE id = :id AND owner_id = :owner_id
     """), {"id": conversation_id, "owner_id": claims.owner_id}).scalar_one_or_none()

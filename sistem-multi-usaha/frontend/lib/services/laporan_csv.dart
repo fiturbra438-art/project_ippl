@@ -3,8 +3,17 @@ import 'csv_download_stub.dart'
     if (dart.library.html) 'csv_download_web.dart' as platform;
 
 String _field(Object? value) {
-  final text = value?.toString() ?? '';
-  if (text.contains(',') || text.contains('"') || text.contains('\n')) {
+  var text = value?.toString() ?? '';
+  // Netralisasi CSV Formula Injection (Excel/Sheets) pada nilai teks
+  final isFormulaPrefix = text.isNotEmpty &&
+      const {'=', '+', '-', '@', '\t', '\r'}.contains(text[0]);
+  if (isFormulaPrefix && value is! num) {
+    text = "'$text";
+  }
+  if (text.contains(',') ||
+      text.contains('"') ||
+      text.contains('\n') ||
+      text.contains('\r')) {
     return '"${text.replaceAll('"', '""')}"';
   }
   return text;

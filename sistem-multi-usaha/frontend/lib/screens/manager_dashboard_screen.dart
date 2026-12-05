@@ -142,7 +142,9 @@ class _ManagerDashboardScreenState extends State<ManagerDashboardScreen> {
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<int?>(
-                    value: auth.selectedUnitId ?? (userUnits.isNotEmpty ? userUnits.first.id : null),
+                    value: userUnits.any((u) => u.id == auth.selectedUnitId)
+                        ? auth.selectedUnitId
+                        : userUnits.first.id,
                     items: userUnits.map((u) {
                       return DropdownMenuItem<int?>(value: u.id, child: Text('📍 ${u.nama}'));
                     }).toList(),

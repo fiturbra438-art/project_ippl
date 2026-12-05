@@ -84,7 +84,9 @@ CsvParseResult parseProdukCsv(String content) {
   final rows = <CsvImportRow>[];
   final errors = <CsvParseError>[];
   final seenSku = <String>{};
-  final lines = content
+  final normalized =
+      content.startsWith('\uFEFF') ? content.substring(1) : content;
+  final lines = normalized
       .replaceAll('\r\n', '\n')
       .replaceAll('\r', '\n')
       .split('\n')
@@ -111,7 +113,8 @@ CsvParseResult parseProdukCsv(String content) {
     final hargaBeli = _parseAngka(cells[2]);
     final hargaJual = _parseAngka(cells[3]);
     final stok = int.tryParse(cells[4]);
-    final minStok = cells.length > 5 && cells[5].isNotEmpty ? int.tryParse(cells[5]) : null;
+    final hasMinStok = cells.length > 5 && cells[5].isNotEmpty;
+    final minStok = hasMinStok ? int.tryParse(cells[5]) : null;
 
     final pesan = <String>[];
     if (sku.isEmpty) pesan.add('SKU kosong');
@@ -119,7 +122,9 @@ CsvParseResult parseProdukCsv(String content) {
     if (hargaBeli == null || hargaBeli < 0) pesan.add('harga beli tidak valid');
     if (hargaJual == null || hargaJual < 0) pesan.add('harga jual tidak valid');
     if (stok == null || stok < 0) pesan.add('stok tidak valid');
-    if (minStok != null && minStok < 0) pesan.add('min stok tidak valid');
+    if (hasMinStok && (minStok == null || minStok < 0)) {
+      pesan.add('min stok tidak valid');
+    }
     if (sku.isNotEmpty && !seenSku.add(sku.toLowerCase())) {
       pesan.add('SKU duplikat di file');
     }

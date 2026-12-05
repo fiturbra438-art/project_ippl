@@ -11,6 +11,7 @@ import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_navigator.dart';
 import '../widgets/qris_payment_dialog.dart';
+import '../widgets/qris_quick_charge_dialog.dart';
 import 'dashboard_screen.dart';
 import 'manager_dashboard_screen.dart';
 import 'login_screen.dart';
@@ -29,16 +30,44 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final pos = Provider.of<PosProvider>(context, listen: false);
-      pos.initShiftStatus(pos.activeUnitId);
-      if (pos.activeUnitId > 0) {
-        pos.loadActiveOrders(pos.activeUnitId);
-        context.read<ProdukProvider>().fetchProdukFromApi(unitId: pos.activeUnitId);
-      } else {
-        context.read<ProdukProvider>().fetchProdukFromApi();
-      }
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initPosUnitData());
+  }
+
+  Future<void> _initPosUnitData() async {
+    if (!mounted) return;
+    final pos = context.read<PosProvider>();
+    final auth = context.read<AuthProvider>();
+    final usahaProv = context.read<UsahaProvider>();
+    final produkProv = context.read<ProdukProvider>();
+
+    await usahaProv.fetchUsahaFromApi();
+    if (!mounted) return;
+
+    final currentUser = auth.currentUser;
+    final isOwnerOrAuditor = currentUser?.role == UserRole.owner ||
+        currentUser?.role == UserRole.auditor;
+    final posUnits = usahaProv
+        .getDaftarUsahaForUser(
+          currentUser?.unitAksesIds ?? const <int>[],
+          isOwnerOrAuditor,
+        )
+        .where((u) => u.hasPos)
+        .toList();
+
+    int targetUnitId = pos.activeUnitId;
+    if (posUnits.isNotEmpty && !posUnits.any((u) => u.id == targetUnitId)) {
+      final firstPos = posUnits.first;
+      pos.setActiveUnit(firstPos.id, firstPos.nama);
+      targetUnitId = firstPos.id;
+    }
+
+    if (targetUnitId > 0) {
+      pos.initShiftStatus(targetUnitId);
+      pos.loadActiveOrders(targetUnitId);
+      produkProv.fetchProdukFromApi(unitId: targetUnitId);
+    } else {
+      produkProv.fetchProdukFromApi();
+    }
   }
 
   @override
@@ -71,42 +100,78 @@ class _PosScreenState extends State<PosScreen> {
               ),
         title: Row(
           children: [
-            Text(isKasir ? 'Kasir POS' : 'Mesin Kasir (POS)', style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(width: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: AppTheme.lightBlueBg,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppTheme.secondaryBlue.withAlpha(50)),
+            Flexible(
+              child: Text(
+                isKasir ? 'Kasir POS' : 'Mesin Kasir (POS)',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
               ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<int>(
-                  value: pos.activeUnitId,
-                  items: () {
+            ),
+            const SizedBox(width: 12),
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppTheme.lightBlueBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.secondaryBlue.withAlpha(50)),
+                ),
+                child: Builder(
+                  builder: (context) {
                     final usahaProv = context.watch<UsahaProvider>();
                     final currentUser = auth.currentUser;
-                    final isOwnerOrAuditor = currentUser?.role == UserRole.owner || currentUser?.role == UserRole.auditor;
-                    final unitAkses = currentUser?.unitAksesIds ?? [];
-
-                    return usahaProv
+                    final isOwnerOrAuditor =
+                        currentUser?.role == UserRole.owner ||
+                        currentUser?.role == UserRole.auditor;
+                    final unitAkses = currentUser?.unitAksesIds ?? const <int>[];
+                    final posUnits = usahaProv
                         .getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor)
-                        .where((u) => u.hasPos) // Hanya unit yang boleh diakses karyawan & punya kasir
-                        .map((u) {
-                      return DropdownMenuItem<int>(
-                        value: u.id,
-                        child: Text('📍 ${u.nama}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                      );
-                    }).toList();
-                  }(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      final selected = context.read<UsahaProvider>().daftarUsaha.firstWhere((u) => u.id == val);
-                      pos.setActiveUnit(val, selected.nama);
-                      pos.initShiftStatus(val);
-                      pos.loadActiveOrders(val);
-                      context.read<ProdukProvider>().fetchProdukFromApi(unitId: val);
-                    }
+                        .where((u) => u.hasPos)
+                        .toList();
+                    final safeValue = posUnits.any((u) => u.id == pos.activeUnitId)
+                        ? pos.activeUnitId
+                        : null;
+
+                    return DropdownButtonHideUnderline(
+                      child: DropdownButton<int>(
+                        value: safeValue,
+                        isExpanded: true,
+                        hint: const Text(
+                          'Pilih Unit POS',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.primaryBlue,
+                          ),
+                        ),
+                        items: posUnits.map((u) {
+                          return DropdownMenuItem<int>(
+                            value: u.id,
+                            child: Text(
+                              '📍 ${u.nama}',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.primaryBlue,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val != null) {
+                            final selected = posUnits.firstWhere((u) => u.id == val);
+                            pos.setActiveUnit(val, selected.nama);
+                            pos.initShiftStatus(val);
+                            pos.loadActiveOrders(val);
+                            context
+                                .read<ProdukProvider>()
+                                .fetchProdukFromApi(unitId: val);
+                          }
+                        },
+                      ),
+                    );
                   },
                 ),
               ),
@@ -154,6 +219,40 @@ class _PosScreenState extends State<PosScreen> {
             ),
           ),
           const SizedBox(width: 8),
+          // Tombol Cepat Tagih via QRIS (Nominal Bebas)
+          if (pos.activeUnitId > 0)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Tooltip(
+                message: 'Buat Tagihan QRIS dengan Nominal Bebas',
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    showDialog<void>(
+                      context: context,
+                      builder: (_) => QrisQuickChargeDialog(
+                        unitId: pos.activeUnitId,
+                        unitName: pos.activeUnitNama.isNotEmpty
+                            ? pos.activeUnitNama
+                            : 'Kasir POS',
+                        onPaymentSuccess: () {
+                          pos.initShiftStatus(pos.activeUnitId);
+                          pos.loadActiveOrders(pos.activeUnitId);
+                        },
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 16, color: AppTheme.accentGreen),
+                  label: const Text(
+                    'Tagih QRIS',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.accentGreen),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: AppTheme.accentGreen),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                ),
+              ),
+            ),
           // Tombol Monitoring Pelacak Rental Aktif & Status Jasa
           Tooltip(
             message: 'Pantau Barang Sedang Disewa & Jasa Bertugas',
@@ -616,21 +715,44 @@ class _PosScreenState extends State<PosScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Pilihan Metode Pembayaran Tetap (Selalu Terlihat: Tunai, QRIS, Transfer Bank, Kartu Debit)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Metode Bayar', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-              DropdownButton<MetodeBayar>(
-                value: pos.metodeBayar,
-                underline: const SizedBox(),
-                items: const [
-                  DropdownMenuItem(value: MetodeBayar.qris, child: Text('QRIS Digital', style: TextStyle(fontSize: 13))),
-                  DropdownMenuItem(value: MetodeBayar.tunai, child: Text('Uang Tunai', style: TextStyle(fontSize: 13))),
-                  DropdownMenuItem(value: MetodeBayar.transferBank, child: Text('Transfer Bank', style: TextStyle(fontSize: 13))),
+              const Text(
+                'Metode Pembayaran',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _buildMetodeBayarChip(
+                    pos: pos,
+                    metode: MetodeBayar.tunai,
+                    label: 'Tunai',
+                    icon: Icons.payments_outlined,
+                  ),
+                  _buildMetodeBayarChip(
+                    pos: pos,
+                    metode: MetodeBayar.qris,
+                    label: 'QRIS',
+                    icon: Icons.qr_code_2_rounded,
+                  ),
+                  _buildMetodeBayarChip(
+                    pos: pos,
+                    metode: MetodeBayar.transferBank,
+                    label: 'Transfer Bank',
+                    icon: Icons.account_balance_rounded,
+                  ),
+                  _buildMetodeBayarChip(
+                    pos: pos,
+                    metode: MetodeBayar.kartuDebit,
+                    label: 'Kartu Debit',
+                    icon: Icons.credit_card_rounded,
+                  ),
                 ],
-                onChanged: (val) {
-                  if (val != null) pos.setMetodeBayar(val);
-                },
               ),
             ],
           ),
@@ -665,13 +787,44 @@ class _PosScreenState extends State<PosScreen> {
               label: Text(
                 pos.metodeBayar == MetodeBayar.qris
                     ? 'Buat QRIS & Bayar'
-                    : 'Proses Bayar & Cetak Struk',
+                    : 'Bayar (${pos.metodeBayarLabel}) & Cetak Struk',
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildMetodeBayarChip({
+    required PosProvider pos,
+    required MetodeBayar metode,
+    required String label,
+    required IconData icon,
+  }) {
+    final isSelected = pos.metodeBayar == metode;
+    return ChoiceChip(
+      avatar: Icon(
+        icon,
+        size: 16,
+        color: isSelected ? AppTheme.primaryBlue : AppTheme.textSecondary,
+      ),
+      label: Text(label),
+      selected: isSelected,
+      selectedColor: AppTheme.lightBlueBg,
+      backgroundColor: AppTheme.surfaceWhite,
+      side: BorderSide(
+        color: isSelected ? AppTheme.primaryBlue : AppTheme.cardBorder,
+        width: isSelected ? 1.5 : 1,
+      ),
+      labelStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+        color: isSelected ? AppTheme.primaryBlue : AppTheme.textPrimary,
+      ),
+      showCheckmark: false,
+      onSelected: (_) => pos.setMetodeBayar(metode),
     );
   }
 
@@ -845,7 +998,7 @@ class _PosScreenState extends State<PosScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text('Metode Pembayaran', style: TextStyle(fontSize: 12)),
-                    Text(pos.metodeBayar.name.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    Text(pos.metodeBayarLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                   ],
                 ),
                 const Divider(height: 20),
@@ -858,11 +1011,17 @@ class _PosScreenState extends State<PosScreen> {
           OutlinedButton.icon(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
+              final produkProv = Provider.of<ProdukProvider>(context, listen: false);
               final ok = await pos.checkoutAPI(
                 pos.activeUnitId,
-                pos.metodeBayar.name.toUpperCase(),
+                pos.metodeBayarLabel,
                 keterangan: 'Order Kasir POS - Struk Digital',
               );
+              if (ok) {
+                pos.initShiftStatus(pos.activeUnitId);
+                pos.loadActiveOrders(pos.activeUnitId);
+                produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
+              }
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) {
                 messenger.showSnackBar(
@@ -879,11 +1038,17 @@ class _PosScreenState extends State<PosScreen> {
           ElevatedButton.icon(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
+              final produkProv = Provider.of<ProdukProvider>(context, listen: false);
               final ok = await pos.checkoutAPI(
                 pos.activeUnitId,
-                pos.metodeBayar.name.toUpperCase(),
+                pos.metodeBayarLabel,
                 keterangan: 'Order Kasir POS - Struk Thermal',
               );
+              if (ok) {
+                pos.initShiftStatus(pos.activeUnitId);
+                pos.loadActiveOrders(pos.activeUnitId);
+                produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
+              }
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) {
                 messenger.showSnackBar(
@@ -1233,14 +1398,15 @@ class _PosScreenState extends State<PosScreen> {
 
   void _showTutupShiftDialog(BuildContext context) {
     final pos = Provider.of<PosProvider>(context, listen: false);
-    final uangFisikCtrl = TextEditingController(text: '${pos.modalAwal + pos.totalPenjualanShift}');
+    final ekspektasiKasLaci = pos.modalAwal + pos.totalPenjualanTunai;
+    final uangFisikCtrl = TextEditingController(text: ekspektasiKasLaci.toStringAsFixed(0));
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) {
+        builder: (dialogCtx, setDialogState) {
           final fisik = double.tryParse(uangFisikCtrl.text) ?? 0;
-          final tercatatSistem = pos.modalAwal + pos.totalPenjualanShift;
+          final tercatatSistem = pos.modalAwal + pos.totalPenjualanTunai;
           final selisih = fisik - tercatatSistem;
 
           return AlertDialog(
@@ -1253,7 +1419,8 @@ class _PosScreenState extends State<PosScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('Kas Modal Awal: ${currency.format(pos.modalAwal)}', style: const TextStyle(fontSize: 13)),
-                  Text('Penjualan Shift Ini: ${currency.format(pos.totalPenjualanShift)}', style: const TextStyle(fontSize: 13)),
+                  Text('Penjualan Tunai Shift Ini: ${currency.format(pos.totalPenjualanTunai)}', style: const TextStyle(fontSize: 13)),
+                  Text('Penjualan Non-Tunai (QRIS/Transfer): ${currency.format(pos.totalPenjualanNonTunai)}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                   const SizedBox(height: 4),
                   Text('Total Seharusnya di Laci: ${currency.format(tercatatSistem)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   const Divider(height: 20),
@@ -1262,7 +1429,7 @@ class _PosScreenState extends State<PosScreen> {
                   TextField(
                     controller: uangFisikCtrl,
                     keyboardType: TextInputType.number,
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) => setDialogState(() {}),
                     decoration: const InputDecoration(labelText: 'Uang Fisik (Rp)', border: OutlineInputBorder()),
                   ),
                   const SizedBox(height: 12),

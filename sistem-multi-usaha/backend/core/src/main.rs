@@ -1,8 +1,4 @@
-use axum::extract::DefaultBodyLimit;
-use core_backend::{
-    build_app, security_headers_middleware, state::AppState, validate_startup_config,
-    DEFAULT_MAX_BODY_BYTES,
-};
+use core_backend::{build_app, state::AppState, validate_gobiz_encryption_key, validate_startup_config};
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -21,11 +17,20 @@ async fn main() {
     let app_env = std::env::var("APP_ENV").ok();
     let raw_cors_origin = std::env::var("CORS_ORIGIN").ok();
     let raw_jwt_secret = std::env::var("JWT_SECRET").ok();
+    let raw_gobiz_key = std::env::var("GOBIZ_ENCRYPTION_KEY").ok();
 
     if let Err(err) = validate_startup_config(
         app_env.as_deref(),
         raw_cors_origin.as_deref(),
         raw_jwt_secret.as_deref(),
+    ) {
+        tracing::error!("{}", err);
+        std::process::exit(1);
+    }
+    if let Err(err) = validate_gobiz_encryption_key(
+        app_env.as_deref(),
+        raw_jwt_secret.as_deref().unwrap_or(""),
+        raw_gobiz_key.as_deref(),
     ) {
         tracing::error!("{}", err);
         std::process::exit(1);
@@ -47,19 +52,11 @@ async fn main() {
     let cors_origin_env = raw_cors_origin.unwrap_or_else(|| {
         "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000".to_string()
     });
-    let max_body_bytes = std::env::var("MAX_REQUEST_BODY_BYTES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n >= 1024)
-        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
     let web_dir = std::env::var("WEB_DIR").ok();
 
-    let app = build_app(shared_state.clone(), &cors_origin_env, web_dir.as_deref())
-        .layer(DefaultBodyLimit::max(max_body_bytes))
-        .layer(axum::middleware::from_fn_with_state(
-            shared_state,
-            security_headers_middleware,
-        ));
+    // DefaultBodyLimit (dibaca dari MAX_REQUEST_BODY_BYTES) dan security_headers_middleware
+    // sudah dipasang terpusat di build_app() agar tidak terjadi duplikasi/override layer.
+    let app = build_app(shared_state, &cors_origin_env, web_dir.as_deref());
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000")
         .await
