@@ -15,6 +15,7 @@ class ProdukProvider extends ChangeNotifier {
 
   // Data produk yang disinkronkan langsung dari PostgreSQL backend
   List<ProdukModel> _daftarProduk = [];
+  ProdukModel? _lastCreatedProduk;
   bool _isLoading = false;
   String? _lastError;
 
@@ -33,6 +34,7 @@ class ProdukProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   int get selectedUnitFilter => _selectedUnitFilter;
   String? get lastError => _lastError;
+  ProdukModel? get lastCreatedProduk => _lastCreatedProduk;
 
   Future<void> fetchProdukFromApi({int? unitId}) async {
     _isLoading = true;
@@ -53,6 +55,8 @@ class ProdukProvider extends ChangeNotifier {
             hargaJual: (item['harga_jual'] as num?)?.toDouble() ?? 0.0,
             stok: (item['stok'] as num?)?.toInt() ?? 0,
             minStok: (item['min_stok'] as num?)?.toInt() ?? 5,
+            tipe: (item['tipe'] as String? ?? 'barang').toLowerCase(),
+            satuan: item['satuan'] as String? ?? 'pcs',
           );
         }).toList();
       } else if (res != null && res['status'] == 'error') {
@@ -100,6 +104,8 @@ class ProdukProvider extends ChangeNotifier {
           hargaJual: product.hargaJual,
           stok: product.stok + penambahan,
           minStok: product.minStok,
+          tipe: product.tipe,
+          satuan: product.satuan,
         );
         notifyListeners();
         return true;
@@ -151,6 +157,7 @@ class ProdukProvider extends ChangeNotifier {
 
   Future<bool> simpanProdukKeBackend(ProdukModel produk) async {
     _lastError = null;
+    _lastCreatedProduk = null;
     try {
       final res = await ApiService.post('/produk', {
         'unit_id': produk.unitId,
@@ -160,6 +167,8 @@ class ProdukProvider extends ChangeNotifier {
         'harga_jual': produk.hargaJual,
         'stok': produk.stok,
         'min_stok': produk.minStok,
+        'tipe': produk.tipe,
+        'satuan': produk.satuan,
       });
 
       if (res != null && res['status'] == 'success') {
@@ -174,8 +183,11 @@ class ProdukProvider extends ChangeNotifier {
                 hargaJual: (d['harga_jual'] as num).toDouble(),
                 stok: (d['stok'] as num).toInt(),
                 minStok: (d['min_stok'] as num).toInt(),
+                tipe: (d['tipe'] as String? ?? produk.tipe).toLowerCase(),
+                satuan: d['satuan'] as String? ?? produk.satuan,
               )
             : produk;
+        _lastCreatedProduk = p;
         _daftarProduk.add(p);
         notifyListeners();
         return true;

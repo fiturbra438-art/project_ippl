@@ -3199,5 +3199,194 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
         "manager harus otomatis punya akses ke unit yang baru dibuatnya"
     );
 
+    // 5. Produk bertipe 'jasa' tersimpan dengan tipe & satuan, stok=0,
+    //    tidak muncul di /api/produk/kritis, dan tetap bisa di-checkout tanpa error stok
+    let create_jasa = h
+        .client
+        .post(format!("{}/api/produk", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u1,
+            "nama": "Servis AC Standar",
+            "sku": "JSA-AC-01",
+            "harga_beli": 0.0,
+            "harga_jual": 75000.0,
+            "stok": 0,
+            "min_stok": 0,
+            "tipe": "jasa",
+            "satuan": "layanan"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_jasa.status(), StatusCode::CREATED);
+    let jasa_json: Value = create_jasa.json().await.unwrap();
+    let jasa_id = jasa_json["data"]["id"].as_i64().expect("jasa product id");
+    assert_eq!(jasa_json["data"]["tipe"], "jasa");
+    assert_eq!(jasa_json["data"]["satuan"], "layanan");
+    assert_eq!(jasa_json["data"]["stok"], 0);
+
+    let kritis_resp = h
+        .client
+        .get(format!("{}/api/produk/low-stock?unit_id={u1}", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(kritis_resp.status(), StatusCode::OK);
+    let kritis_json: Value = kritis_resp.json().await.unwrap();
+    let kritis_list = kritis_json["data"].as_array().expect("kritis array");
+    assert!(
+        !kritis_list.iter().any(|p| p["id"].as_i64() == Some(jasa_id)),
+        "produk jasa tidak boleh masuk daftar stok kritis"
+    );
+
+    let checkout_jasa = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u1,
+            "metode_pembayaran": "Tunai",
+            "items": [{
+                "produk_id": jasa_id,
+                "nama": "Servis AC Standar",
+                "jumlah": 2,
+                "tipe": "jasa",
+                "harga_satuan": 75000.0
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        checkout_jasa.status(),
+        StatusCode::CREATED,
+        "checkout item jasa dari katalog harus sukses meski stok = 0"
+    );
+
+    // 6. Opsi A (Restok Langsung): permintaan tambah stok -> ditolak self-approve oleh Manager,
+    //    disetujui Admin Gudang -> stok inventories otomatis bertambah + anti double-approve (409),
+    //    dan item jasa tidak bisa diajukan restok (400)
+    let restock_prod_id = h
+        .create_product_with_stock(owner, u1, "RST-01", "Susu UHT 1L", 14_000, 20_000, 5)
+        .await;
+    let gudang_id = h
+        .create_employee(
+            owner,
+            "Admin Gudang P3",
+            "gudang.p3@test.local",
+            "PasswordKuat123!",
+            "admin_gudang",
+            &[u1],
+        )
+        .await;
+    let t_gudang = h.token_for("gudang.p3@test.local", gudang_id, "admin_gudang", owner);
+
+    // Jasa tidak boleh diajukan permintaan stok
+    let jasa_req = h
+        .client
+        .post(format!("{}/api/gudang/permintaan", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({
+            "unit_id": u1,
+            "product_id": jasa_id,
+            "nama_produk": "Servis AC Standar",
+            "jumlah_diminta": 5,
+            "alasan": "Tidak relevan"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jasa_req.status(), StatusCode::BAD_REQUEST);
+
+    // Manager mengajukan restok +15 untuk Susu UHT 1L (stok awal 5)
+    let create_req = h
+        .client
+        .post(format!("{}/api/gudang/permintaan", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({
+            "unit_id": u1,
+            "product_id": restock_prod_id,
+            "nama_produk": "Susu UHT 1L",
+            "jumlah_diminta": 15,
+            "alasan": "Promo akhir pekan"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_req.status(), StatusCode::CREATED);
+    let req_json: Value = create_req.json().await.unwrap();
+    let req_id = req_json["data"]["id"].as_i64().expect("stock request id");
+    assert_eq!(req_json["data"]["product_id"].as_i64(), Some(restock_prod_id));
+
+    // Manager tidak boleh menyetujui sendiri permintaan stok
+    let self_approve = h
+        .client
+        .patch(format!("{}/api/gudang/permintaan/{req_id}/status", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(self_approve.status(), StatusCode::FORBIDDEN);
+
+    // Admin Gudang menyetujui -> stok otomatis bertambah dari 5 menjadi 20
+    let approve_req = h
+        .client
+        .patch(format!("{}/api/gudang/permintaan/{req_id}/status", h.base_url))
+        .bearer_auth(&t_gudang)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve_req.status(), StatusCode::OK);
+    let approve_json: Value = approve_req.json().await.unwrap();
+    assert_eq!(approve_json["data"]["status"], "disetujui");
+    assert_eq!(approve_json["data"]["diproses_oleh"], "Admin Gudang P3");
+    assert_eq!(h.get_stock(u1, restock_prod_id).await, (20, 0));
+
+    // Percobaan approve ulang harus ditolak 409 Conflict dan stok tetap 20 (anti double-restock)
+    let double_approve = h
+        .client
+        .patch(format!("{}/api/gudang/permintaan/{req_id}/status", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(double_approve.status(), StatusCode::CONFLICT);
+    assert_eq!(h.get_stock(u1, restock_prod_id).await, (20, 0));
+
+    // Penolakan permintaan stok tidak mengubah stok
+    let create_req2 = h
+        .client
+        .post(format!("{}/api/gudang/permintaan", h.base_url))
+        .bearer_auth(&t_mgr)
+        .json(&json!({
+            "unit_id": u1,
+            "product_id": restock_prod_id,
+            "nama_produk": "Susu UHT 1L",
+            "jumlah_diminta": 50,
+            "alasan": "Terlalu banyak"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_req2.status(), StatusCode::CREATED);
+    let req2_id = create_req2.json::<Value>().await.unwrap()["data"]["id"]
+        .as_i64()
+        .unwrap();
+    let reject_req2 = h
+        .client
+        .patch(format!("{}/api/gudang/permintaan/{req2_id}/status", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "status": "ditolak" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reject_req2.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(u1, restock_prod_id).await, (20, 0));
+
     h.teardown().await;
 }

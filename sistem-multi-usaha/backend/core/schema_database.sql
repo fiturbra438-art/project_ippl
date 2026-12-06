@@ -193,13 +193,16 @@ CREATE TABLE IF NOT EXISTS stock_requests (
     id SERIAL PRIMARY KEY,
     owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     unit_id INT NOT NULL REFERENCES business_units(id) ON DELETE CASCADE,
+    product_id INT REFERENCES products(id) ON DELETE SET NULL,
     nama_unit VARCHAR(100) NOT NULL,
     pemohon VARCHAR(150) NOT NULL,
     nama_produk VARCHAR(150) NOT NULL,
     jumlah_diminta INT NOT NULL CHECK (jumlah_diminta > 0),
     alasan TEXT,
     waktu_pengajuan TIMESTAMP NOT NULL DEFAULT now(),
-    status VARCHAR(30) NOT NULL DEFAULT 'pending'
+    status VARCHAR(30) NOT NULL DEFAULT 'pending',
+    diproses_oleh VARCHAR(150),
+    waktu_diproses TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS stock_opnames (

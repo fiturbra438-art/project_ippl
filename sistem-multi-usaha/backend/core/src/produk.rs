@@ -21,6 +21,25 @@ pub struct ProdukQuery {
     pub unit_id: Option<i64>,
 }
 
+fn normalize_produk_tipe(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("jasa") => "jasa".to_string(),
+        Some("rental") => "rental".to_string(),
+        _ => "barang".to_string(),
+    }
+}
+
+fn normalize_produk_satuan(raw: Option<&str>, tipe: &str) -> String {
+    if let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        return val.chars().take(20).collect();
+    }
+    match tipe {
+        "jasa" => "layanan".to_string(),
+        "rental" => "jam".to_string(),
+        _ => "pcs".to_string(),
+    }
+}
+
 // 1. LIST PRODUK (Membaca langsung dari tabel PostgreSQL products & inventories)
 pub async fn list_produk(
     State(state): State<Arc<AppState>>,
@@ -34,9 +53,23 @@ pub async fn list_produk(
         }
     }
 
+    type ProdukRow = (
+        i32,
+        i32,
+        i32,
+        String,
+        String,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+        i32,
+        i32,
+        Option<String>,
+        Option<String>,
+    );
+
     let rows = if let Some(uid) = query.unit_id {
-        sqlx::query_as::<_, (i32, i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32)>(
-            "SELECT p.id, p.owner_id, i.unit_id, p.nama, p.sku, p.harga_beli, p.harga_jual, i.qty, i.min_stock
+        sqlx::query_as::<_, ProdukRow>(
+            "SELECT p.id, p.owner_id, i.unit_id, p.nama, p.sku, p.harga_beli, p.harga_jual, i.qty, i.min_stock, p.kategori, p.satuan
              FROM products p
              JOIN inventories i ON p.id = i.product_id
              WHERE p.owner_id = $1 AND i.unit_id = $2
@@ -50,8 +83,8 @@ pub async fn list_produk(
         .fetch_all(&state.db)
         .await
     } else {
-        sqlx::query_as::<_, (i32, i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32)>(
-            "SELECT DISTINCT ON (p.id) p.id, p.owner_id, COALESCE(i.unit_id, 1), p.nama, p.sku, p.harga_beli, p.harga_jual, COALESCE(i.qty, 0), COALESCE(i.min_stock, 5)
+        sqlx::query_as::<_, ProdukRow>(
+            "SELECT DISTINCT ON (p.id) p.id, p.owner_id, COALESCE(i.unit_id, 1), p.nama, p.sku, p.harga_beli, p.harga_jual, COALESCE(i.qty, 0), COALESCE(i.min_stock, 5), p.kategori, p.satuan
              FROM products p
              LEFT JOIN inventories i ON p.id = i.product_id
               WHERE p.owner_id = $1
@@ -68,16 +101,22 @@ pub async fn list_produk(
     let hasil: Vec<ProdukModel> = match rows {
         Ok(list) => list
             .into_iter()
-            .map(|r| ProdukModel {
-                id: r.0 as i64,
-                owner_id: r.1 as i64,
-                unit_id: r.2 as i64,
-                nama: r.3,
-                sku: r.4,
-                harga_beli: r.5.to_f64().unwrap_or(0.0),
-                harga_jual: r.6.to_f64().unwrap_or(0.0),
-                stok: r.7,
-                min_stok: r.8,
+            .map(|r| {
+                let tipe = normalize_produk_tipe(r.9.as_deref());
+                let satuan = normalize_produk_satuan(r.10.as_deref(), &tipe);
+                ProdukModel {
+                    id: r.0 as i64,
+                    owner_id: r.1 as i64,
+                    unit_id: r.2 as i64,
+                    nama: r.3,
+                    sku: r.4,
+                    harga_beli: r.5.to_f64().unwrap_or(0.0),
+                    harga_jual: r.6.to_f64().unwrap_or(0.0),
+                    stok: r.7,
+                    min_stok: r.8,
+                    tipe,
+                    satuan,
+                }
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -108,11 +147,13 @@ pub async fn list_low_stock(
         Err(response) => return response.into_response(),
     };
 
-    let rows = sqlx::query_as::<_, (i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32)>(
-        "SELECT v.product_id, v.unit_id, v.nama_produk, v.sku, v.harga_beli, v.harga_jual, v.stok_saat_ini, v.batas_minimum
+    let rows = sqlx::query_as::<_, (i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32, Option<String>, Option<String>)>(
+        "SELECT v.product_id, v.unit_id, v.nama_produk, v.sku, v.harga_beli, v.harga_jual, v.stok_saat_ini, v.batas_minimum, p.kategori, p.satuan
          FROM view_produk_stok_kritis v
          JOIN business_units b ON v.unit_id = b.id
-          WHERE b.owner_id = $1 AND v.unit_id = ANY($2)"
+         JOIN products p ON p.id = v.product_id
+          WHERE b.owner_id = $1 AND v.unit_id = ANY($2)
+            AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'"
     )
     .bind(owner_id as i32)
     .bind(&unit_ids)
@@ -122,16 +163,22 @@ pub async fn list_low_stock(
     let kritis: Vec<ProdukModel> = match rows {
         Ok(list) => list
             .into_iter()
-            .map(|r| ProdukModel {
-                id: r.0 as i64,
-                owner_id,
-                unit_id: r.1 as i64,
-                nama: r.2,
-                sku: r.3,
-                harga_beli: r.4.to_f64().unwrap_or(0.0),
-                harga_jual: r.5.to_f64().unwrap_or(0.0),
-                stok: r.6,
-                min_stok: r.7,
+            .map(|r| {
+                let tipe = normalize_produk_tipe(r.8.as_deref());
+                let satuan = normalize_produk_satuan(r.9.as_deref(), &tipe);
+                ProdukModel {
+                    id: r.0 as i64,
+                    owner_id,
+                    unit_id: r.1 as i64,
+                    nama: r.2,
+                    sku: r.3,
+                    harga_beli: r.4.to_f64().unwrap_or(0.0),
+                    harga_jual: r.5.to_f64().unwrap_or(0.0),
+                    stok: r.6,
+                    min_stok: r.7,
+                    tipe,
+                    satuan,
+                }
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -157,8 +204,8 @@ pub async fn get_produk_detail(
     claims: Claims,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    let row = sqlx::query_as::<_, (i32, i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32)>(
-        "SELECT p.id, p.owner_id, i.unit_id, p.nama, p.sku, p.harga_beli, p.harga_jual, i.qty, i.min_stock
+    let row = sqlx::query_as::<_, (i32, i32, i32, String, String, rust_decimal::Decimal, rust_decimal::Decimal, i32, i32, Option<String>, Option<String>)>(
+        "SELECT p.id, p.owner_id, i.unit_id, p.nama, p.sku, p.harga_beli, p.harga_jual, i.qty, i.min_stock, p.kategori, p.satuan
          FROM products p
          JOIN inventories i ON p.id = i.product_id
           WHERE p.id = $1 AND p.owner_id = $2
@@ -173,25 +220,31 @@ pub async fn get_produk_detail(
     .await;
 
     match row {
-        Ok(Some(r)) => (
-            StatusCode::OK,
-            Json(ApiResponse::<ProdukModel> {
-                status: "success".to_string(),
-                message: "Detail produk ditemukan.".to_string(),
-                data: Some(ProdukModel {
-                    id: r.0 as i64,
-                    owner_id: r.1 as i64,
-                    unit_id: r.2 as i64,
-                    nama: r.3,
-                    sku: r.4,
-                    harga_beli: r.5.to_f64().unwrap_or(0.0),
-                    harga_jual: r.6.to_f64().unwrap_or(0.0),
-                    stok: r.7,
-                    min_stok: r.8,
+        Ok(Some(r)) => {
+            let tipe = normalize_produk_tipe(r.9.as_deref());
+            let satuan = normalize_produk_satuan(r.10.as_deref(), &tipe);
+            (
+                StatusCode::OK,
+                Json(ApiResponse::<ProdukModel> {
+                    status: "success".to_string(),
+                    message: "Detail produk ditemukan.".to_string(),
+                    data: Some(ProdukModel {
+                        id: r.0 as i64,
+                        owner_id: r.1 as i64,
+                        unit_id: r.2 as i64,
+                        nama: r.3,
+                        sku: r.4,
+                        harga_beli: r.5.to_f64().unwrap_or(0.0),
+                        harga_jual: r.6.to_f64().unwrap_or(0.0),
+                        stok: r.7,
+                        min_stok: r.8,
+                        tipe,
+                        satuan,
+                    }),
                 }),
-            }),
-        )
-            .into_response(),
+            )
+                .into_response()
+        }
         _ => (
             StatusCode::NOT_FOUND,
             Json(ApiResponse::<ProdukModel> {
@@ -313,7 +366,14 @@ pub async fn create_produk(
         }
     };
 
-    let min_stock = payload.min_stok.unwrap_or(5);
+    let tipe = normalize_produk_tipe(payload.tipe.as_deref());
+    let satuan = normalize_produk_satuan(payload.satuan.as_deref(), &tipe);
+    let stok_awal = if tipe == "jasa" { 0 } else { payload.stok };
+    let min_stock = if tipe == "jasa" {
+        0
+    } else {
+        payload.min_stok.unwrap_or(5)
+    };
     if min_stock < 0 {
         return (
             StatusCode::BAD_REQUEST,
@@ -344,14 +404,16 @@ pub async fn create_produk(
     };
     let prod_row: Result<(i32,), sqlx::Error> = sqlx::query_as(
         "INSERT INTO products (owner_id, sku, nama, kategori, harga_beli, harga_jual, satuan, created_at)
-         VALUES ($1, $2, $3, 'Umum', $4, $5, 'pcs', now())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
          RETURNING id"
     )
     .bind(owner_id as i32)
     .bind(&payload.sku)
     .bind(&payload.nama)
+    .bind(&tipe)
     .bind(harga_beli_dec)
     .bind(harga_jual_dec)
+    .bind(&satuan)
     .fetch_one(&mut *tx)
     .await;
 
@@ -376,7 +438,7 @@ pub async fn create_produk(
     )
     .bind(payload.unit_id as i32)
     .bind(prod_id)
-    .bind(payload.stok)
+    .bind(stok_awal)
     .bind(min_stock)
     .execute(&mut *tx)
     .await;
@@ -411,8 +473,10 @@ pub async fn create_produk(
         sku: payload.sku,
         harga_beli: payload.harga_beli,
         harga_jual: payload.harga_jual,
-        stok: payload.stok,
+        stok: stok_awal,
         min_stok: min_stock,
+        tipe,
+        satuan,
     };
 
     (

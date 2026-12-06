@@ -71,6 +71,18 @@ pub struct ProdukModel {
     pub harga_jual: f64,
     pub stok: i32,
     pub min_stok: i32,
+    #[serde(default = "default_produk_tipe")]
+    pub tipe: String, // "barang" | "jasa" | "rental"
+    #[serde(default = "default_produk_satuan")]
+    pub satuan: String, // "pcs" | "layanan" | "jam" | "hari" | "sesi"
+}
+
+fn default_produk_tipe() -> String {
+    "barang".to_string()
+}
+
+fn default_produk_satuan() -> String {
+    "pcs".to_string()
 }
 
 // ==================== MODUL TRANSAKSI & POS ====================
@@ -169,6 +181,8 @@ pub struct PermintaanStokModel {
     pub id: i64,
     pub owner_id: i64,
     pub unit_id: i64,
+    #[serde(default)]
+    pub product_id: Option<i64>,
     pub nama_unit: String,
     pub pemohon: String,
     pub nama_produk: String,
@@ -176,6 +190,10 @@ pub struct PermintaanStokModel {
     pub alasan: String,
     pub waktu_pengajuan: String,
     pub status: StatusPermintaanStok,
+    #[serde(default)]
+    pub diproses_oleh: Option<String>,
+    #[serde(default)]
+    pub waktu_diproses: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

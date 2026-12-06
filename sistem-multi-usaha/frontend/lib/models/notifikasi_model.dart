@@ -1,4 +1,4 @@
-enum JenisNotifikasi { stokMenipis, anomali, rekomendasiAi, transferStok }
+enum JenisNotifikasi { stokMenipis, anomali, rekomendasiAi, transferStok, permintaanStok }
 
 class NotifikasiItem {
   final int id;

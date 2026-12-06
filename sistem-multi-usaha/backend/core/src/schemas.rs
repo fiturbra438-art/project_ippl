@@ -119,6 +119,10 @@ pub struct CreateProdukRequest {
     pub harga_jual: f64,
     pub stok: i32,
     pub min_stok: Option<i32>,
+    #[serde(default)]
+    pub tipe: Option<String>, // "barang" | "jasa" | "rental"
+    #[serde(default)]
+    pub satuan: Option<String>, // "pcs" | "layanan" | "jam" | "hari" | "sesi"
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,6 +243,8 @@ pub struct RefundTransaksiItemRequest {
 #[derive(Debug, Deserialize)]
 pub struct CreatePermintaanStokRequest {
     pub unit_id: i64,
+    #[serde(default)]
+    pub product_id: Option<i64>,
     pub nama_produk: String,
     pub jumlah_diminta: i32,
     pub alasan: String,

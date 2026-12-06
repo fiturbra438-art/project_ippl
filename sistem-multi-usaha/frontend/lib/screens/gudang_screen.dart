@@ -5,6 +5,7 @@ import '../models/gudang_model.dart';
 import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/gudang_provider.dart';
+import '../providers/permintaan_stok_provider.dart';
 import '../providers/produk_provider.dart';
 import '../providers/usaha_provider.dart';
 import '../services/csv_import_service.dart';
@@ -13,6 +14,7 @@ import '../widgets/responsive_layout.dart';
 import '../widgets/app_navigator.dart';
 import 'dashboard_screen.dart';
 import 'manager_dashboard_screen.dart';
+import 'permintaan_stok_screen.dart';
 import 'login_screen.dart';
 
 class GudangScreen extends StatefulWidget {
@@ -72,10 +74,12 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
     if (!mounted) return;
     final produkProv = context.read<ProdukProvider>();
     final gudangProv = context.read<GudangProvider>();
+    final permintaanProv = Provider.of<PermintaanStokProvider?>(context, listen: false);
     await Future.wait([
       produkProv.fetchProdukFromApi(unitId: unitId),
       gudangProv.fetchTransferFromApi(unitId: unitId),
       gudangProv.fetchOpnameFromApi(unitId: unitId),
+      if (permintaanProv != null) permintaanProv.fetchPermintaanFromApi(),
     ]);
   }
 
@@ -169,6 +173,23 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
           ],
         ),
         actions: [
+          Builder(
+            builder: (ctx) {
+              final pendingRestock = Provider.of<PermintaanStokProvider?>(ctx)?.pendingCount ?? 0;
+              return TextButton.icon(
+                onPressed: () => AppNavigator.pushFullscreen(context, const PermintaanStokScreen()),
+                icon: Badge(
+                  isLabelVisible: pendingRestock > 0,
+                  label: Text('$pendingRestock'),
+                  child: const Icon(Icons.add_shopping_cart_rounded, size: 18, color: AppTheme.primaryBlue),
+                ),
+                label: Text(
+                  isMobile ? 'Restok' : 'Permintaan Stok',
+                  style: const TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold),
+                ),
+              );
+            },
+          ),
           TextButton.icon(
             onPressed: () => _showImportDialog(context),
             icon: const Icon(Icons.upload_file_rounded, size: 18, color: AppTheme.primaryBlue),

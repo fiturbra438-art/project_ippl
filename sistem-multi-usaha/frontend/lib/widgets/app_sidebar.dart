@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
+import '../providers/permintaan_stok_provider.dart';
 import '../theme/app_theme.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/manager_dashboard_screen.dart';
@@ -117,12 +118,19 @@ class AppSidebar extends StatelessWidget {
                       _navigateWithoutAnimation(context, const ProdukScreen());
                     }
                   }),
-                if (role == UserRole.owner || role == UserRole.manager)
-                  _buildItem(context, 'Permintaan Stok', Icons.add_shopping_cart_rounded, activeRoute == 'permintaan_stok', () {
-                    if (activeRoute != 'permintaan_stok') {
-                      _navigateWithoutAnimation(context, const PermintaanStokScreen());
-                    }
-                  }),
+                if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang)
+                  _buildItem(
+                    context,
+                    'Permintaan Stok',
+                    Icons.add_shopping_cart_rounded,
+                    activeRoute == 'permintaan_stok',
+                    () {
+                      if (activeRoute != 'permintaan_stok') {
+                        _navigateWithoutAnimation(context, const PermintaanStokScreen());
+                      }
+                    },
+                    badgeCount: Provider.of<PermintaanStokProvider?>(context)?.pendingCount ?? 0,
+                  ),
                 if (role == UserRole.owner || role == UserRole.kasir || role == UserRole.manager)
                   _buildItem(context, 'Transaksi Kas', Icons.receipt_long_rounded, activeRoute == 'transaksi', () {
                     if (activeRoute != 'transaksi') {
@@ -197,7 +205,14 @@ class AppSidebar extends StatelessWidget {
     );
   }
 
-  Widget _buildItem(BuildContext context, String label, IconData icon, bool isSelected, VoidCallback onTap) {
+  Widget _buildItem(
+    BuildContext context,
+    String label,
+    IconData icon,
+    bool isSelected,
+    VoidCallback onTap, {
+    int badgeCount = 0,
+  }) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
       decoration: BoxDecoration(
@@ -219,6 +234,19 @@ class AppSidebar extends StatelessWidget {
             fontSize: 13,
           ),
         ),
+        trailing: badgeCount > 0
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDC2626),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$badgeCount',
+                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                ),
+              )
+            : null,
         onTap: onTap,
       ),
     );

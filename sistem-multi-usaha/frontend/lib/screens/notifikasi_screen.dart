@@ -7,9 +7,26 @@ import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_navigator.dart';
 import 'dashboard_screen.dart';
+import 'permintaan_stok_screen.dart';
+import 'produk_screen.dart';
 
-class NotifikasiScreen extends StatelessWidget {
+class NotifikasiScreen extends StatefulWidget {
   const NotifikasiScreen({super.key});
+
+  @override
+  State<NotifikasiScreen> createState() => _NotifikasiScreenState();
+}
+
+class _NotifikasiScreenState extends State<NotifikasiScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<NotifikasiProvider>().fetchNotifikasiFromApi();
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +44,13 @@ class NotifikasiScreen extends StatelessWidget {
         ),
         title: Row(
           children: [
-            const Text('Pusat Notifikasi & Peringatan', style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
+            const Flexible(
+              child: Text(
+                'Pusat Notifikasi & Peringatan',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
+              ),
+            ),
             if (provider.unreadCount > 0) ...[
               const SizedBox(width: 8),
               Container(
@@ -39,63 +62,93 @@ class NotifikasiScreen extends StatelessWidget {
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: null,
-            child: const Text('Status baca belum tersimpan'),
+          IconButton(
+            tooltip: 'Muat Ulang',
+            icon: const Icon(Icons.refresh_rounded, color: AppTheme.primaryBlue),
+            onPressed: () => provider.fetchNotifikasiFromApi(),
           ),
+          if (provider.unreadCount > 0)
+            TextButton(
+              onPressed: () => provider.tandaiSemuaDibaca(),
+              child: const Text('Tandai semua dibaca'),
+            ),
           const SizedBox(width: 12),
         ],
       ),
-      body: provider.daftarNotifikasi.isEmpty
-          ? const Center(child: Text('Notifikasi belum terhubung ke backend.'))
-          : ListView.separated(
-        padding: EdgeInsets.symmetric(horizontal: isMobile ? 16 : 32, vertical: 20),
-        itemCount: provider.daftarNotifikasi.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (context, index) {
-          final n = provider.daftarNotifikasi[index];
-
-          return InkWell(
-            onTap: null,
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: n.isDibaca ? AppTheme.surfaceWhite : const Color(0xFFF0F5FF),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: n.isDibaca ? AppTheme.cardBorder : AppTheme.secondaryBlue.withAlpha(50)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: _getBgColor(n.jenis),
-                    child: Icon(_getIcon(n.jenis), color: _getIconColor(n.jenis), size: 20),
+      body: provider.isLoading && provider.daftarNotifikasi.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : provider.daftarNotifikasi.isEmpty
+              ? const Center(
+                  child: Text(
+                    'Belum ada notifikasi baru (permintaan stok & stok kritis akan muncul di sini).',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppTheme.textSecondary),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                )
+              : ListView.separated(
+                  padding: EdgeInsets.symmetric(horizontal: isMobile ? 16 : 32, vertical: 20),
+                  itemCount: provider.daftarNotifikasi.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final n = provider.daftarNotifikasi[index];
+
+                    return InkWell(
+                      onTap: () {
+                        provider.tandaiDibaca(n.id);
+                        if (n.jenis == JenisNotifikasi.permintaanStok) {
+                          AppNavigator.pushFullscreen(context, const PermintaanStokScreen());
+                        } else if (n.jenis == JenisNotifikasi.stokMenipis) {
+                          AppNavigator.pushFullscreen(context, const ProdukScreen());
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(16),
+                      child: Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: n.isDibaca ? AppTheme.surfaceWhite : const Color(0xFFF0F5FF),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: n.isDibaca ? AppTheme.cardBorder : AppTheme.secondaryBlue.withAlpha(50)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(n.judul, style: TextStyle(fontWeight: n.isDibaca ? FontWeight.w600 : FontWeight.bold, fontSize: 14)),
-                            Text(dateFormat.format(n.waktu), style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundColor: _getBgColor(n.jenis),
+                              child: Icon(_getIcon(n.jenis), color: _getIconColor(n.jenis), size: 20),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          n.judul,
+                                          style: TextStyle(
+                                            fontWeight: n.isDibaca ? FontWeight.w600 : FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(dateFormat.format(n.waktu), style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(n.pesan, style: const TextStyle(fontSize: 13, height: 1.4, color: AppTheme.textPrimary)),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(n.pesan, style: const TextStyle(fontSize: 13, height: 1.4, color: AppTheme.textPrimary)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+                      ),
+                    );
+                  },
+                ),
     );
   }
 
@@ -109,6 +162,8 @@ class NotifikasiScreen extends StatelessWidget {
         return Icons.auto_awesome_rounded;
       case JenisNotifikasi.transferStok:
         return Icons.local_shipping_outlined;
+      case JenisNotifikasi.permintaanStok:
+        return Icons.add_shopping_cart_rounded;
     }
   }
 
@@ -122,6 +177,8 @@ class NotifikasiScreen extends StatelessWidget {
         return AppTheme.primaryBlue;
       case JenisNotifikasi.transferStok:
         return AppTheme.accentGreen;
+      case JenisNotifikasi.permintaanStok:
+        return const Color(0xFF4338CA);
     }
   }
 
@@ -135,6 +192,8 @@ class NotifikasiScreen extends StatelessWidget {
         return AppTheme.lightBlueBg;
       case JenisNotifikasi.transferStok:
         return AppTheme.lightGreenBg;
+      case JenisNotifikasi.permintaanStok:
+        return const Color(0xFFE0E7FF);
     }
   }
 }

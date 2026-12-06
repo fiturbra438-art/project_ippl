@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../models/produk.dart';
@@ -7,6 +8,7 @@ import '../providers/auth_provider.dart';
 import '../providers/pos_provider.dart';
 import '../providers/produk_provider.dart';
 import '../providers/usaha_provider.dart';
+import '../services/struk_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_navigator.dart';
@@ -276,9 +278,9 @@ class _PosScreenState extends State<PosScreen> {
           ),
           const SizedBox(width: 8),
           IconButton(
-            tooltip: 'Tambah Item Ad-Hoc / Custom Manual',
+            tooltip: 'Tambah Item (Barang / Jasa / Rental)',
             icon: const Icon(Icons.add_shopping_cart_rounded, color: AppTheme.accentGreen),
-            onPressed: () => _showTambahItemCustomDialog(context),
+            onPressed: () => _showTambahBarangDialog(context),
           ),
           IconButton(
             tooltip: 'Ringkasan / Dashboard Shift',
@@ -413,35 +415,11 @@ class _PosScreenState extends State<PosScreen> {
         ),
         const SizedBox(width: 10),
         ElevatedButton.icon(
-          onPressed: () => _showTambahItemCustomDialog(context),
-          icon: const Icon(Icons.flash_on_rounded, size: 16),
-          label: const Text('Input Manual / Jasa / Sewa', style: TextStyle(fontSize: 12)),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.accentGreen,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(width: 10),
-        ElevatedButton.icon(
           onPressed: () => _showTambahBarangDialog(context),
-          icon: Icon(
-            context.watch<AuthProvider>().canManagePrices
-                ? Icons.add_rounded
-                : Icons.lock_outline_rounded,
-            size: 18,
-          ),
-          label: Text(
-            context.watch<AuthProvider>().canManagePrices
-                ? 'Tambah Barang (Manager)'
-                : 'Tambah Barang',
-            style: const TextStyle(fontSize: 13),
-          ),
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Tambah Item', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
           style: ElevatedButton.styleFrom(
-            backgroundColor: context.watch<AuthProvider>().canManagePrices
-                ? AppTheme.primaryBlue
-                : const Color(0xFF64748B),
+            backgroundColor: AppTheme.primaryBlue,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -452,7 +430,20 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   Widget _buildProductCatalog() {
-    final produkList = context.watch<ProdukProvider>().daftarProduk;
+    final pos = context.watch<PosProvider>();
+    final allProduk = context.watch<ProdukProvider>().daftarProduk;
+    final produkList = allProduk.where((item) {
+      switch (pos.modeOperasi) {
+        case ModeOperasiKasir.retail:
+          return item.isBarang;
+        case ModeOperasiKasir.jasa:
+          return item.isJasa;
+        case ModeOperasiKasir.rental:
+          return item.isRental;
+        case ModeOperasiKasir.fleksibel:
+          return true;
+      }
+    }).toList();
 
     if (produkList.isEmpty) {
       return Center(
@@ -468,14 +459,23 @@ class _PosScreenState extends State<PosScreen> {
             children: [
               const Icon(Icons.point_of_sale_rounded, size: 48, color: AppTheme.textMuted),
               const SizedBox(height: 12),
-              const Text('Katalog Kasir Masih Kosong', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              Text(
+                allProduk.isEmpty
+                    ? 'Katalog Kasir Masih Kosong'
+                    : 'Belum Ada Item untuk Mode ${pos.modeOperasi.name.toUpperCase()}',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
               const SizedBox(height: 4),
-              const Text('Tambahkan barang jualan atau menu pertama Anda melalui tombol di atas.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+              const Text(
+                'Klik "Tambah Item" untuk menambahkan Barang, Jasa, atau Rental dengan form yang menyesuaikan otomatis.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
               const SizedBox(height: 14),
               ElevatedButton.icon(
                 onPressed: () => _showTambahBarangDialog(context),
                 icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('Tambah Menu Sekarang'),
+                label: const Text('Tambah Item Sekarang'),
               ),
             ],
           ),
@@ -486,16 +486,52 @@ class _PosScreenState extends State<PosScreen> {
     return GridView.builder(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 220,
-        mainAxisExtent: 170,
+        mainAxisExtent: 175,
         crossAxisSpacing: 14,
         mainAxisSpacing: 14,
       ),
       itemCount: produkList.length,
       itemBuilder: (context, index) {
         final item = produkList[index];
+        final isJasa = item.isJasa;
+        final isRental = item.isRental;
+        final badgeBg = isJasa
+            ? const Color(0xFFE0E7FF)
+            : isRental
+                ? const Color(0xFFFEF3C7)
+                : AppTheme.lightBlueBg;
+        final badgeFg = isJasa
+            ? const Color(0xFF4338CA)
+            : isRental
+                ? const Color(0xFFD97706)
+                : AppTheme.primaryBlue;
+        final iconData = isJasa
+            ? Icons.build_circle_outlined
+            : isRental
+                ? Icons.timer_outlined
+                : Icons.inventory_2_rounded;
+
         return InkWell(
           borderRadius: BorderRadius.circular(14),
-          onTap: () => context.read<PosProvider>().tambahKeKeranjang(item),
+          onTap: () {
+            if (isJasa) {
+              context.read<PosProvider>().tambahKeKeranjang(
+                    item,
+                    tipe: ItemType.jasa,
+                  );
+            } else if (isRental) {
+              context.read<PosProvider>().tambahKeKeranjang(
+                    item,
+                    tipe: ItemType.rental,
+                    unitDurasi: item.satuan.isNotEmpty ? item.satuan : 'jam',
+                  );
+            } else {
+              context.read<PosProvider>().tambahKeKeranjang(
+                    item,
+                    tipe: ItemType.barang,
+                  );
+            }
+          },
           child: Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -512,10 +548,30 @@ class _PosScreenState extends State<PosScreen> {
                   children: [
                     CircleAvatar(
                       radius: 16,
-                      backgroundColor: AppTheme.lightBlueBg,
-                      child: const Icon(Icons.inventory_2_rounded, size: 16, color: AppTheme.primaryBlue),
+                      backgroundColor: badgeBg,
+                      child: Icon(iconData, size: 16, color: badgeFg),
                     ),
-                    Text('Stok: ${item.stok}', style: TextStyle(fontSize: 11, color: item.isStokKritis ? const Color(0xFFDC2626) : AppTheme.textSecondary, fontWeight: FontWeight.bold)),
+                    if (isJasa)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'Jasa',
+                          style: TextStyle(fontSize: 10, color: badgeFg, fontWeight: FontWeight.bold),
+                        ),
+                      )
+                    else
+                      Text(
+                        isRental ? 'Unit: ${item.stok}' : 'Stok: ${item.stok}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: item.isStokKritis ? const Color(0xFFDC2626) : AppTheme.textSecondary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                   ],
                 ),
                 Column(
@@ -526,7 +582,12 @@ class _PosScreenState extends State<PosScreen> {
                     Text(item.sku, style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
                   ],
                 ),
-                Text(currency.format(item.hargaJual), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AppTheme.primaryBlue)),
+                Text(
+                  isRental
+                      ? '${currency.format(item.hargaJual)} / ${item.satuan}'
+                      : currency.format(item.hargaJual),
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: badgeFg),
+                ),
               ],
             ),
           ),
@@ -593,7 +654,7 @@ class _PosScreenState extends State<PosScreen> {
           const Divider(height: 20, color: AppTheme.cardBorder),
           Expanded(
             child: pos.keranjang.isEmpty
-                ? const Center(child: Text('Keranjang kosong. Klik produk di sebelah kiri atau klik "Input Manual / Jasa / Sewa".', textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textMuted)))
+                ? const Center(child: Text('Keranjang kosong. Klik item di katalog sebelah kiri atau klik "+ Tambah Item".', textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textMuted)))
                 : ListView.separated(
                     itemCount: pos.keranjang.length,
                     separatorBuilder: (_, __) => const Divider(height: 12, color: AppTheme.cardBorder),
@@ -902,169 +963,270 @@ class _PosScreenState extends State<PosScreen> {
 
   void _showStrukDialog(BuildContext context) {
     final pos = Provider.of<PosProvider>(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final produkProv = Provider.of<ProdukProvider>(context, listen: false);
+    final waCtrl = TextEditingController();
+    final itemsSnapshot = List<CartItem>.from(pos.keranjang);
+    final subtotalSnapshot = pos.subtotal;
+    final diskonPersenSnapshot = pos.diskonPersen;
+    final nominalDiskonSnapshot = pos.nominalDiskon;
     final total = pos.grandTotal;
+    final metodeSnapshot = pos.metodeBayarLabel;
+    final unitNamaSnapshot = pos.activeUnitNama;
+    final pelangganSnapshot = pos.namaPelanggan;
+
+    String buildStrukText() => StrukService.formatStrukPos(
+          unitNama: unitNamaSnapshot,
+          items: itemsSnapshot,
+          subtotal: subtotalSnapshot,
+          diskonPersen: diskonPersenSnapshot,
+          nominalDiskon: nominalDiskonSnapshot,
+          total: total,
+          metodeBayar: metodeSnapshot,
+          namaPelanggan: pelangganSnapshot,
+        );
+
+    bool isSubmitting = false;
+    String? waError;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
-            Icon(Icons.receipt_long_rounded, color: AppTheme.accentGreen),
-            SizedBox(width: 8),
-            Text('Struk Pembayaran Sukses', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          ],
-        ),
-        content: SizedBox(
-          width: 360,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Column(
-                    children: [
-                      Text(pos.activeUnitNama.isNotEmpty ? pos.activeUnitNama.toUpperCase() : 'MULTI USAHA POS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                      Text('Sistem Kasir Serbaguna • Mode: ${pos.modeOperasi.name.toUpperCase()}', style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
-                    ],
-                  ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: const [
+              Icon(Icons.receipt_long_rounded, color: AppTheme.accentGreen),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Konfirmasi & Struk Pembayaran',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
-                if (pos.namaPelanggan.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text('Pelanggan: ${pos.namaPelanggan}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                ],
-                const Divider(height: 20),
-                // Daftar item belanja
-                ...pos.keranjang.map((item) {
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 390,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '[${item.tipe.name.toUpperCase()}] ${item.customNama}',
-                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-                              ),
-                              if (item.tipe == ItemType.rental)
-                                Text('Durasi: ${item.durasiSewa} ${item.unitDurasi} @ ${currency.format(item.customHarga)}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted)),
-                              if (item.catatan.isNotEmpty)
-                                Text('Catatan: ${item.catatan}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
-                              if (item.diskonNominal > 0)
-                                Text('Diskon item: -${currency.format(item.diskonNominal)}', style: const TextStyle(fontSize: 10, color: Color(0xFFDC2626))),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          '${item.kuantitas}x  ${currency.format(item.subtotal)}',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                        ),
+                        Text(unitNamaSnapshot.isNotEmpty ? unitNamaSnapshot.toUpperCase() : 'MULTI USAHA POS', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        Text('Sistem Kasir Serbaguna • Mode: ${pos.modeOperasi.name.toUpperCase()}', style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
                       ],
                     ),
-                  );
-                }),
-                const Divider(height: 20),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Subtotal', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                    Text(currency.format(pos.subtotal), style: const TextStyle(fontSize: 12)),
+                  ),
+                  if (pelangganSnapshot.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text('Pelanggan: $pelangganSnapshot', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ],
-                ),
-                if (pos.diskonPersen > 0) ...[
-                  const SizedBox(height: 4),
+                  const Divider(height: 20),
+                  // Daftar item belanja
+                  ...itemsSnapshot.map((item) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '[${item.tipe.name.toUpperCase()}] ${item.customNama}',
+                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                                ),
+                                if (item.tipe == ItemType.rental)
+                                  Text('Durasi: ${item.durasiSewa} ${item.unitDurasi} @ ${currency.format(item.customHarga)}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted)),
+                                if (item.catatan.isNotEmpty)
+                                  Text('Catatan: ${item.catatan}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
+                                if (item.diskonNominal > 0)
+                                  Text('Diskon item: -${currency.format(item.diskonNominal)}', style: const TextStyle(fontSize: 10, color: Color(0xFFDC2626))),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            '${item.kuantitas}x  ${currency.format(item.subtotal)}',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                  const Divider(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Diskon Global (${pos.diskonPersen.toInt()}%)', style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626))),
-                      Text('- ${currency.format(pos.nominalDiskon)}', style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626), fontWeight: FontWeight.bold)),
+                      const Text('Subtotal', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                      Text(currency.format(subtotalSnapshot), style: const TextStyle(fontSize: 12)),
                     ],
                   ),
+                  if (diskonPersenSnapshot > 0) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('Diskon Global (${diskonPersenSnapshot.toInt()}%)', style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626))),
+                        Text('- ${currency.format(nominalDiskonSnapshot)}', style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626), fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Total Transaksi', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      Text(currency.format(total), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: AppTheme.primaryBlue)),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Metode Pembayaran', style: TextStyle(fontSize: 12)),
+                      Text(metodeSnapshot, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    ],
+                  ),
+                  const Divider(height: 20),
+                  const Text(
+                    'Kirim Struk ke WhatsApp (Opsional)',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: waCtrl,
+                    keyboardType: TextInputType.phone,
+                    enabled: !isSubmitting,
+                    decoration: InputDecoration(
+                      labelText: 'Nomor WhatsApp Pelanggan',
+                      hintText: '08123456789 (kosongkan untuk pilih kontak WA)',
+                      prefixIcon: const Icon(Icons.phone_outlined, size: 18),
+                      errorText: waError,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      isDense: true,
+                    ),
+                    onChanged: (_) {
+                      if (waError != null) {
+                        setDialogState(() => waError = null);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: isSubmitting
+                          ? null
+                          : () async {
+                              await Clipboard.setData(ClipboardData(text: buildStrukText()));
+                              messenger.showSnackBar(
+                                const SnackBar(content: Text('Teks struk berhasil disalin ke clipboard.')),
+                              );
+                            },
+                      icon: const Icon(Icons.copy_rounded, size: 14),
+                      label: const Text('Salin Teks Struk', style: TextStyle(fontSize: 11)),
+                    ),
+                  ),
                 ],
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Total Transaksi', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                    Text(currency.format(total), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: AppTheme.primaryBlue)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Metode Pembayaran', style: TextStyle(fontSize: 12)),
-                    Text(pos.metodeBayarLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                  ],
-                ),
-                const Divider(height: 20),
-                const Text('Struk dapat dicetak ke printer Bluetooth thermal 58/80mm atau dikirim ke WhatsApp.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: AppTheme.textMuted)),
-              ],
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            OutlinedButton.icon(
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      final rawWa = waCtrl.text.trim();
+                      if (rawWa.isNotEmpty && StrukService.normalizeWaPhone(rawWa) == null) {
+                        setDialogState(() => waError = 'Format nomor WA tidak valid (contoh: 08123456789).');
+                        return;
+                      }
+                      setDialogState(() => isSubmitting = true);
+                      final ok = await pos.checkoutAPI(
+                        pos.activeUnitId,
+                        metodeSnapshot,
+                        keterangan: 'Order Kasir POS - Struk WhatsApp',
+                      );
+                      if (ok) {
+                        pos.initShiftStatus(pos.activeUnitId);
+                        pos.loadActiveOrders(pos.activeUnitId);
+                        produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
+                      }
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (!ok) {
+                        messenger.showSnackBar(
+                          SnackBar(
+                            backgroundColor: const Color(0xFFDC2626),
+                            content: Text(pos.lastError ?? 'Gagal memproses transaksi.'),
+                          ),
+                        );
+                        return;
+                      }
+                      final strukText = buildStrukText();
+                      final launched = await StrukService.launchWhatsAppStruk(
+                        rawPhone: rawWa.isEmpty ? null : rawWa,
+                        text: strukText,
+                      );
+                      if (!launched) {
+                        await Clipboard.setData(ClipboardData(text: strukText));
+                      }
+                      messenger.showSnackBar(
+                        SnackBar(
+                          backgroundColor: AppTheme.accentGreen,
+                          content: Text(
+                            launched
+                                ? 'Transaksi tercatat! Membuka WhatsApp untuk mengirim struk...'
+                                : 'Transaksi tercatat! WhatsApp tidak terbuka otomatis, teks struk sudah disalin ke clipboard.',
+                          ),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.chat_rounded, size: 16, color: AppTheme.accentGreen),
+              label: const Text('Bayar & Kirim WA'),
+            ),
+            ElevatedButton.icon(
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      setDialogState(() => isSubmitting = true);
+                      final ok = await pos.checkoutAPI(
+                        pos.activeUnitId,
+                        metodeSnapshot,
+                        keterangan: 'Order Kasir POS',
+                      );
+                      if (ok) {
+                        pos.initShiftStatus(pos.activeUnitId);
+                        pos.loadActiveOrders(pos.activeUnitId);
+                        produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
+                      }
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      messenger.showSnackBar(
+                        SnackBar(
+                          backgroundColor: ok ? AppTheme.accentGreen : const Color(0xFFDC2626),
+                          content: Text(
+                            ok
+                                ? 'Transaksi berhasil dicatat ke database!'
+                                : (pos.lastError ?? 'Gagal memproses transaksi.'),
+                          ),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
+              label: const Text('Bayar & Simpan'),
+            ),
+          ],
         ),
-        actions: [
-          OutlinedButton.icon(
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              final produkProv = Provider.of<ProdukProvider>(context, listen: false);
-              final ok = await pos.checkoutAPI(
-                pos.activeUnitId,
-                pos.metodeBayarLabel,
-                keterangan: 'Order Kasir POS - Struk Digital',
-              );
-              if (ok) {
-                pos.initShiftStatus(pos.activeUnitId);
-                pos.loadActiveOrders(pos.activeUnitId);
-                produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
-              }
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    backgroundColor: ok ? AppTheme.accentGreen : const Color(0xFFDC2626),
-                    content: Text(ok ? 'Transaksi berhasil dicatat ke PostgreSQL & struk digital dikirim via WhatsApp' : (pos.lastError ?? 'Gagal memproses transaksi.')),
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.share_rounded, size: 16),
-            label: const Text('Kirim Digital'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              final produkProv = Provider.of<ProdukProvider>(context, listen: false);
-              final ok = await pos.checkoutAPI(
-                pos.activeUnitId,
-                pos.metodeBayarLabel,
-                keterangan: 'Order Kasir POS - Struk Thermal',
-              );
-              if (ok) {
-                pos.initShiftStatus(pos.activeUnitId);
-                pos.loadActiveOrders(pos.activeUnitId);
-                produkProv.fetchProdukFromApi(unitId: pos.activeUnitId);
-              }
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    backgroundColor: ok ? AppTheme.accentGreen : const Color(0xFFDC2626),
-                    content: Text(ok ? 'Transaksi berhasil diproses ke database & mencetak thermal...' : (pos.lastError ?? 'Gagal memproses transaksi.')),
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.print_rounded, size: 16),
-            label: const Text('Cetak Thermal'),
-          ),
-        ],
       ),
-    );
+    ).whenComplete(waCtrl.dispose);
   }
 
   // DIALOG BUKA SHIFT KASIR
@@ -1481,22 +1643,56 @@ class _PosScreenState extends State<PosScreen> {
     final isManagerOrOwner = auth.canManagePrices;
     final userRoleLabel = auth.currentUser?.role.label ?? 'Kasir';
 
+    final pos = context.read<PosProvider>();
+    final activeUnitId = pos.activeUnitId;
+    final activeUnitNama = pos.activeUnitNama;
+
+    ItemType selectedTipe = pos.modeOperasi == ModeOperasiKasir.rental
+        ? ItemType.rental
+        : pos.modeOperasi == ModeOperasiKasir.jasa
+            ? ItemType.jasa
+            : ItemType.barang;
+
+    String defaultPrefixFor(ItemType tipe) {
+      switch (tipe) {
+        case ItemType.jasa:
+          return 'JSA';
+        case ItemType.rental:
+          return 'RNT';
+        case ItemType.barang:
+          return 'PRD';
+      }
+    }
+
+    List<String> satuanOptionsFor(ItemType tipe) {
+      switch (tipe) {
+        case ItemType.jasa:
+          return const ['layanan', 'sesi', 'paket', 'kg', 'jam'];
+        case ItemType.rental:
+          return const ['jam', 'hari', 'sesi'];
+        case ItemType.barang:
+          return const ['pcs', 'pack', 'box', 'botol', 'porsi', 'kg'];
+      }
+    }
+
+    final suffixKode = DateTime.now().millisecondsSinceEpoch.toString().substring(8);
     final namaCtrl = TextEditingController();
-    final skuCtrl = TextEditingController();
+    final skuCtrl = TextEditingController(text: '${defaultPrefixFor(selectedTipe)}-$suffixKode');
     final hargaBeliCtrl = TextEditingController();
     final hargaJualCtrl = TextEditingController();
     final marginPercentCtrl = TextEditingController(text: '40');
     final stokCtrl = TextEditingController(text: '10');
     final minStokCtrl = TextEditingController(text: '5');
+    final qtyCtrl = TextEditingController(text: '1');
+    final durasiCtrl = TextEditingController(text: '1');
+    final catatanCtrl = TextEditingController();
 
-    final pos = context.read<PosProvider>();
-    final activeUnitId = pos.activeUnitId;
-    final activeUnitNama = pos.activeUnitNama;
+    String selectedSatuan = satuanOptionsFor(selectedTipe).first;
+    bool simpanKeKatalog = isManagerOrOwner;
+    bool masukkanKeKeranjang = false;
+    bool isSaving = false;
 
-    // Generate random SKU default
-    skuCtrl.text = 'PRD-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}';
-
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dialogCtx, setDialogState) {
@@ -1509,6 +1705,52 @@ class _PosScreenState extends State<PosScreen> {
             }
           }
 
+          void gantiTipe(ItemType tipeBaru) {
+            if (selectedTipe == tipeBaru) return;
+            final oldSku = skuCtrl.text.trim();
+            final isAutoSku = oldSku.isEmpty ||
+                oldSku.startsWith('PRD-') ||
+                oldSku.startsWith('JSA-') ||
+                oldSku.startsWith('RNT-');
+            setDialogState(() {
+              selectedTipe = tipeBaru;
+              selectedSatuan = satuanOptionsFor(tipeBaru).first;
+              if (isAutoSku) {
+                skuCtrl.text = '${defaultPrefixFor(tipeBaru)}-$suffixKode';
+              }
+            });
+          }
+
+          final isBarang = selectedTipe == ItemType.barang;
+          final isJasa = selectedTipe == ItemType.jasa;
+          final isRental = selectedTipe == ItemType.rental;
+
+          final accentColor = isJasa
+              ? const Color(0xFF4338CA)
+              : isRental
+                  ? const Color(0xFFD97706)
+                  : AppTheme.primaryBlue;
+          final accentBg = isJasa
+              ? const Color(0xFFE0E7FF)
+              : isRental
+                  ? const Color(0xFFFEF3C7)
+                  : AppTheme.lightBlueBg;
+          final iconData = isJasa
+              ? Icons.build_circle_outlined
+              : isRental
+                  ? Icons.timer_outlined
+                  : Icons.inventory_2_rounded;
+
+          final tipeLabel = isJasa
+              ? 'Jasa'
+              : isRental
+                  ? 'Rental'
+                  : 'Barang';
+          final satuanList = satuanOptionsFor(selectedTipe);
+          if (!satuanList.contains(selectedSatuan)) {
+            selectedSatuan = satuanList.first;
+          }
+
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
@@ -1516,29 +1758,26 @@ class _PosScreenState extends State<PosScreen> {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: isManagerOrOwner ? AppTheme.lightBlueBg : const Color(0xFFFEF3C7),
+                    color: accentBg,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(
-                    isManagerOrOwner ? Icons.add_shopping_cart_rounded : Icons.lock_person_rounded,
-                    color: isManagerOrOwner ? AppTheme.primaryBlue : const Color(0xFFD97706),
-                    size: 20,
-                  ),
+                  child: Icon(iconData, color: accentColor, size: 20),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Tambah Produk Kasir', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                      const Text(
+                        'Tambah Item Kasir',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
                       Text(
-                        isManagerOrOwner
-                            ? 'Otoritas: $userRoleLabel (Berhak Atur HPP & Margin)'
-                            : 'Login: $userRoleLabel (Harga Ditentukan oleh Manager)',
-                        style: TextStyle(
+                        'Form sama untuk Barang, Jasa & Rental — field otomatis menyesuaikan ($userRoleLabel)',
+                        style: const TextStyle(
                           fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isManagerOrOwner ? AppTheme.primaryBlue : const Color(0xFFD97706),
+                          fontWeight: FontWeight.w500,
+                          color: AppTheme.textSecondary,
                         ),
                       ),
                     ],
@@ -1547,7 +1786,7 @@ class _PosScreenState extends State<PosScreen> {
               ],
             ),
             content: SizedBox(
-              width: 480,
+              width: 500,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1572,44 +1811,143 @@ class _PosScreenState extends State<PosScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: namaCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Nama Produk / Menu *',
-                        hintText: 'Contoh: Es Kopi Susu Aren',
-                        border: OutlineInputBorder(),
-                      ),
+                    const SizedBox(height: 14),
+
+                    // 1. PEMILIH JENIS ITEM (SATU ALUR UNTUK BARANG / JASA / RENTAL)
+                    const Text(
+                      'Jenis Item:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textSecondary),
                     ),
-                    const SizedBox(height: 12),
-                    Row(
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [
-                        Expanded(
-                          child: TextField(
-                            controller: skuCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Kode / SKU *',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
+                        ChoiceChip(
+                          label: const Text('📦 Barang'),
+                          selected: isBarang,
+                          selectedColor: AppTheme.lightBlueBg,
+                          onSelected: isSaving ? null : (_) => gantiTipe(ItemType.barang),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: stokCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Stok Awal *',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
+                        ChoiceChip(
+                          label: const Text('🛠️ Jasa'),
+                          selected: isJasa,
+                          selectedColor: const Color(0xFFE0E7FF),
+                          onSelected: isSaving ? null : (_) => gantiTipe(ItemType.jasa),
+                        ),
+                        ChoiceChip(
+                          label: const Text('⏱️ Rental'),
+                          selected: isRental,
+                          selectedColor: const Color(0xFFFEF3C7),
+                          onSelected: isSaving ? null : (_) => gantiTipe(ItemType.rental),
                         ),
                       ],
                     ),
                     const SizedBox(height: 14),
 
-                    // KOTAK PENGATURAN HARGA BERDASARKAN WEWENANG MANAGER VS KASIR
-                    if (isManagerOrOwner) ...[
+                    // 2. NAMA ITEM (WAJIB UNTUK SEMUA TIPE)
+                    TextField(
+                      controller: namaCtrl,
+                      decoration: InputDecoration(
+                        labelText: isJasa
+                            ? 'Nama Layanan Jasa *'
+                            : isRental
+                                ? 'Nama Aset / Barang Sewa *'
+                                : 'Nama Barang / Produk *',
+                        hintText: isJasa
+                            ? 'Contoh: Cuci Sepatu, Servis AC, Potong Rambut'
+                            : isRental
+                                ? 'Contoh: Kamera DSLR, PS5, Lapangan Futsal'
+                                : 'Contoh: Es Kopi Susu Aren, Indomie Goreng',
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 3. KODE + SATUAN (SAAT SIMPAN KE KATALOG) ATAU SATUAN DURASI (RENTAL)
+                    if (simpanKeKatalog) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: TextField(
+                              controller: skuCtrl,
+                              decoration: InputDecoration(
+                                labelText: isJasa
+                                    ? 'Kode Jasa *'
+                                    : isRental
+                                        ? 'Kode Aset *'
+                                        : 'Kode / SKU *',
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: DropdownButtonFormField<String>(
+                              key: ValueKey('satuan_katalog_${selectedTipe.name}'),
+                              initialValue: selectedSatuan,
+                              decoration: InputDecoration(
+                                labelText: isRental ? 'Satuan Durasi' : 'Satuan',
+                                border: const OutlineInputBorder(),
+                              ),
+                              items: satuanList
+                                  .map(
+                                    (s) => DropdownMenuItem<String>(
+                                      value: s,
+                                      child: Text(s),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: isSaving
+                                  ? null
+                                  : (val) {
+                                      if (val != null) {
+                                        setDialogState(() => selectedSatuan = val);
+                                      }
+                                    },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+
+                    // 4. STOK & BATAS STOK (HANYA BARANG & RENTAL SAAT SIMPAN KE KATALOG — JASA TIDAK BUTUH STOK)
+                    if (simpanKeKatalog && !isJasa) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: stokCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: isRental ? 'Jumlah Unit Tersedia *' : 'Stok Awal *',
+                                hintText: isRental ? '5' : '10',
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: minStokCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: isRental ? 'Batas Min Unit' : 'Batas Stok Kritis',
+                                hintText: isRental ? '1' : '5',
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+
+                    // 5. HARGA / TARIF (ADAPTIF SESUAI TIPE & ROLE)
+                    if (isBarang && isManagerOrOwner && simpanKeKatalog) ...[
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
@@ -1620,11 +1958,17 @@ class _PosScreenState extends State<PosScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            const Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: const [
-                                Text('Kalkulator Harga & Margin (Manager)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                                Text('Rumus: Modal + Target Margin', style: TextStyle(fontSize: 10, color: AppTheme.textSecondary)),
+                              children: [
+                                Text(
+                                  'Harga & Kalkulator Margin',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                                ),
+                                Text(
+                                  'Opsional isi HPP untuk hitung otomatis',
+                                  style: TextStyle(fontSize: 10, color: AppTheme.textSecondary),
+                                ),
                               ],
                             ),
                             const SizedBox(height: 10),
@@ -1637,7 +1981,7 @@ class _PosScreenState extends State<PosScreen> {
                                     keyboardType: TextInputType.number,
                                     onChanged: (_) => setDialogState(hitungHargaJualOtomatis),
                                     decoration: const InputDecoration(
-                                      labelText: 'Harga Modal/HPP (Rp) *',
+                                      labelText: 'Harga Modal / HPP (Rp)',
                                       hintText: '10000',
                                       filled: true,
                                       fillColor: Colors.white,
@@ -1681,302 +2025,313 @@ class _PosScreenState extends State<PosScreen> {
                         ),
                       ),
                     ] else ...[
-                      // JIKA LOGIN SEBAGAI KASIR BIASA:
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEF3C7),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFFDE68A)),
+                      TextField(
+                        controller: hargaJualCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: isJasa
+                              ? 'Tarif Jasa per $selectedSatuan (Rp) *'
+                              : isRental
+                                  ? 'Tarif Sewa per $selectedSatuan (Rp) *'
+                                  : 'Harga Jual (Rp) *',
+                          hintText: isJasa ? '25000' : isRental ? '50000' : '15000',
+                          border: const OutlineInputBorder(),
+                          prefixIcon: Icon(Icons.sell_rounded, color: accentColor),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: const [
-                                Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFFD97706)),
-                                SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Harga Modal dirahasiakan & telah ditentukan oleh Manager.',
-                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFD97706)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: hargaJualCtrl,
+                      ),
+                      if (isManagerOrOwner && simpanKeKatalog) ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: hargaBeliCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: isJasa
+                                ? 'Estimasi Biaya / Modal Jasa (Rp, opsional)'
+                                : 'Estimasi Biaya Operasional (Rp, opsional)',
+                            hintText: '0',
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                      ],
+                    ],
+
+                    // 6. FIELD TRANSAKSI LANGSUNG (JIKA TIDAK SIMPAN KE KATALOG / TRANSAKSI SEKALI PAKAI)
+                    if (!simpanKeKatalog) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: qtyCtrl,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(
-                                labelText: 'Harga Jual Standar Menu (Rp) *',
-                                hintText: '15000',
-                                filled: true,
-                                fillColor: Colors.white,
+                                labelText: 'Jumlah',
                                 border: OutlineInputBorder(),
-                                prefixIcon: Icon(Icons.sell_rounded, color: AppTheme.primaryBlue),
+                              ),
+                            ),
+                          ),
+                          if (isRental) ...[
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TextField(
+                                controller: durasiCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Durasi',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                key: ValueKey('satuan_adhoc_${selectedTipe.name}'),
+                                initialValue: selectedSatuan,
+                                decoration: const InputDecoration(
+                                  labelText: 'Satuan',
+                                  border: OutlineInputBorder(),
+                                ),
+                                items: satuanList
+                                    .map((s) => DropdownMenuItem<String>(value: s, child: Text(s)))
+                                    .toList(),
+                                onChanged: isSaving
+                                    ? null
+                                    : (val) {
+                                        if (val != null) {
+                                          setDialogState(() => selectedSatuan = val);
+                                        }
+                                      },
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: catatanCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Catatan Transaksi (opsional)',
+                          hintText: 'Misal: No Plat / Warna / Request Pelanggan',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 14),
+
+                    // 7. PILIHAN PENYIMPANAN (KATALOG PERMANEN VS KERANJANG TRANSAKSI INI SAJA)
+                    if (isManagerOrOwner) ...[
+                      Material(
+                        color: const Color(0xFFF8FAFC),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: const BorderSide(color: AppTheme.cardBorder),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
+                          children: [
+                            SwitchListTile(
+                              dense: true,
+                              value: simpanKeKatalog,
+                              onChanged: isSaving
+                                  ? null
+                                  : (val) => setDialogState(() => simpanKeKatalog = val),
+                              title: Text(
+                                'Simpan $tipeLabel permanen ke katalog',
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                simpanKeKatalog
+                                    ? 'Akan tampil terus di daftar kasir unit ini.'
+                                    : 'Hanya masuk keranjang transaksi saat ini.',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                            if (simpanKeKatalog)
+                              CheckboxListTile(
+                                dense: true,
+                                controlAffinity: ListTileControlAffinity.leading,
+                                value: masukkanKeKeranjang,
+                                onChanged: isSaving
+                                    ? null
+                                    : (val) => setDialogState(() => masukkanKeKeranjang = val ?? false),
+                                title: const Text(
+                                  'Sekaligus masukkan ke keranjang sekarang',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ] else ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFFD97706)),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Mode Kasir: Item langsung ditambahkan ke keranjang transaksi ini. Hubungi Manager/Owner untuk menyimpan permanen ke katalog.',
+                                style: TextStyle(fontSize: 11, color: Color(0xFF92400E)),
                               ),
                             ),
                           ],
                         ),
                       ),
                     ],
-
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: minStokCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Batas Stok Kritis Minimum',
-                        hintText: '5',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
                   ],
                 ),
               ),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
-              ElevatedButton(
-                onPressed: () {
-                  if (namaCtrl.text.trim().isEmpty || hargaJualCtrl.text.trim().isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Nama barang dan harga jual wajib diisi!')),
-                    );
-                    return;
-                  }
-
-                  // Jika kasir menambah barang, harga modal diestimasi aman (65% harga jual) atau 0
-                  final parsedJual = double.tryParse(hargaJualCtrl.text) ?? 0.0;
-                  final double hargaBeli = isManagerOrOwner
-                      ? (double.tryParse(hargaBeliCtrl.text) ?? (parsedJual * 0.65))
-                      : (parsedJual * 0.65); // Estimasi HPP otomatis untuk kasir
-
-                  final stok = int.tryParse(stokCtrl.text) ?? 10;
-                  final minStok = int.tryParse(minStokCtrl.text) ?? 5;
-
-                  final produkBaru = ProdukModel(
-                    id: DateTime.now().millisecondsSinceEpoch,
-                    unitId: activeUnitId,
-                    nama: namaCtrl.text.trim(),
-                    sku: skuCtrl.text.trim(),
-                    hargaBeli: hargaBeli,
-                    hargaJual: parsedJual,
-                    stok: stok,
-                    minStok: minStok,
-                  );
-
-                  context.read<ProdukProvider>().simpanProdukKeBackend(produkBaru);
-                  Navigator.pop(ctx);
-
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: AppTheme.primaryBlue,
-                      content: Text('Produk "${produkBaru.nama}" berhasil didaftarkan ke PostgreSQL (Harga Jual: Rp ${parsedJual.round()})!'),
-                    ),
-                  );
-                },
-                child: const Text('Simpan Produk'),
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                child: const Text('Batal'),
               ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+              ElevatedButton.icon(
+                icon: isSaving
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Icon(simpanKeKatalog ? Icons.save_rounded : Icons.add_shopping_cart_rounded, size: 18),
+                style: ElevatedButton.styleFrom(backgroundColor: accentColor),
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final nama = namaCtrl.text.trim();
+                        final parsedJual = double.tryParse(hargaJualCtrl.text.trim()) ?? 0.0;
+                        final messenger = ScaffoldMessenger.of(context);
 
-  // =========================================================================
-  // FITUR EDITABLE KASIR: EDIT ITEM, CUSTOM ITEM & ATUR PELANGGAN
-  // =========================================================================
-
-  // 1. DIALOG INPUT ITEM CUSTOM / AD-HOC (JASA, SEWA, ATAU BARANG MANUAL)
-  void _showTambahItemCustomDialog(BuildContext context) {
-    final pos = Provider.of<PosProvider>(context, listen: false);
-    final namaCtrl = TextEditingController();
-    final hargaCtrl = TextEditingController();
-    final qtyCtrl = TextEditingController(text: '1');
-    final durasiCtrl = TextEditingController(text: '1');
-    final catatanCtrl = TextEditingController();
-
-    ItemType selectedTipe = pos.modeOperasi == ModeOperasiKasir.rental
-        ? ItemType.rental
-        : pos.modeOperasi == ModeOperasiKasir.jasa
-            ? ItemType.jasa
-            : ItemType.barang;
-
-    String selectedUnitDurasi = 'jam';
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setModalState) {
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: const [
-                Icon(Icons.edit_note_rounded, color: AppTheme.primaryBlue),
-                SizedBox(width: 8),
-                Text('Tambah Item Kasir Fleksibel', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              ],
-            ),
-            content: SizedBox(
-              width: 380,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Tipe Item / Layanan:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textSecondary)),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        ChoiceChip(
-                          label: const Text('📦 Barang/Retail'),
-                          selected: selectedTipe == ItemType.barang,
-                          onSelected: (_) => setModalState(() => selectedTipe = ItemType.barang),
-                        ),
-                        const SizedBox(width: 6),
-                        ChoiceChip(
-                          label: const Text('⏱️ Rental/Sewa'),
-                          selected: selectedTipe == ItemType.rental,
-                          onSelected: (_) => setModalState(() => selectedTipe = ItemType.rental),
-                        ),
-                        const SizedBox(width: 6),
-                        ChoiceChip(
-                          label: const Text('🛠️ Jasa/Servis'),
-                          selected: selectedTipe == ItemType.jasa,
-                          onSelected: (_) => setModalState(() => selectedTipe = ItemType.jasa),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: namaCtrl,
-                      decoration: InputDecoration(
-                        labelText: selectedTipe == ItemType.rental
-                            ? 'Nama Barang Sewa (misal: Kamera DSLR, PS5, Meja Biliar)'
-                            : selectedTipe == ItemType.jasa
-                                ? 'Nama Jasa (misal: Cuci Sepatu, Servis AC, Antar Barang)'
-                                : 'Nama Barang / Produk',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: hargaCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: selectedTipe == ItemType.rental
-                                  ? 'Tarif Sewa (Rp)'
-                                  : 'Harga Satuan (Rp)',
-                              border: const OutlineInputBorder(),
+                        if (nama.isEmpty || parsedJual <= 0) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text('Nama $tipeLabel dan harga/tarif valid wajib diisi!'),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        SizedBox(
-                          width: 90,
-                          child: TextField(
-                            controller: qtyCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Jumlah',
-                              border: OutlineInputBorder(),
+                          );
+                          return;
+                        }
+
+                        if (!simpanKeKatalog) {
+                          final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
+                          final durasi = int.tryParse(durasiCtrl.text.trim()) ?? 1;
+                          pos.tambahItemKustom(
+                            nama: nama,
+                            harga: parsedJual,
+                            kuantitas: qty > 0 ? qty : 1,
+                            tipe: selectedTipe,
+                            durasi: durasi > 0 ? durasi : 1,
+                            unitDurasi: selectedSatuan,
+                            catatan: catatanCtrl.text.trim(),
+                          );
+                          Navigator.pop(ctx);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              backgroundColor: AppTheme.accentGreen,
+                              content: Text('$tipeLabel "$nama" ditambahkan ke keranjang!'),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (selectedTipe == ItemType.rental) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: durasiCtrl,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Lama / Durasi',
-                                border: OutlineInputBorder(),
+                          );
+                          return;
+                        }
+
+                        final sku = skuCtrl.text.trim().isEmpty
+                            ? '${defaultPrefixFor(selectedTipe)}-$suffixKode'
+                            : skuCtrl.text.trim();
+                        final parsedBeli = double.tryParse(hargaBeliCtrl.text.trim());
+                        final double hargaBeli = isBarang
+                            ? (parsedBeli ?? (parsedJual * 0.65))
+                            : (parsedBeli ?? 0.0);
+                        final int stok = isJasa
+                            ? 0
+                            : (int.tryParse(stokCtrl.text.trim()) ?? (isRental ? 1 : 10));
+                        final int minStok = isJasa
+                            ? 0
+                            : (int.tryParse(minStokCtrl.text.trim()) ?? (isRental ? 1 : 5));
+
+                        final produkBaru = ProdukModel(
+                          id: DateTime.now().millisecondsSinceEpoch,
+                          unitId: activeUnitId,
+                          nama: nama,
+                          sku: sku,
+                          hargaBeli: hargaBeli,
+                          hargaJual: parsedJual,
+                          stok: stok < 0 ? 0 : stok,
+                          minStok: minStok < 0 ? 0 : minStok,
+                          tipe: selectedTipe.name,
+                          satuan: selectedSatuan,
+                        );
+
+                        final produkProv = context.read<ProdukProvider>();
+                        setDialogState(() => isSaving = true);
+                        final ok = await produkProv.simpanProdukKeBackend(produkBaru);
+                        if (!dialogCtx.mounted) return;
+                        setDialogState(() => isSaving = false);
+
+                        if (!ok) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              backgroundColor: const Color(0xFFDC2626),
+                              content: Text(
+                                produkProv.lastError ?? 'Gagal menyimpan $tipeLabel ke server.',
                               ),
                             ),
+                          );
+                          return;
+                        }
+
+                        final saved = produkProv.lastCreatedProduk ?? produkBaru;
+                        if (masukkanKeKeranjang) {
+                          pos.tambahKeKeranjang(
+                            saved,
+                            tipe: selectedTipe,
+                            unitDurasi: isRental ? saved.satuan : 'jam',
+                          );
+                        }
+
+                        Navigator.pop(ctx);
+                        messenger.showSnackBar(
+                          SnackBar(
+                            backgroundColor: AppTheme.accentGreen,
+                            content: Text(
+                              masukkanKeKeranjang
+                                  ? '$tipeLabel "${saved.nama}" tersimpan ke katalog & masuk keranjang!'
+                                  : '$tipeLabel "${saved.nama}" berhasil disimpan ke katalog!',
+                            ),
                           ),
-                          const SizedBox(width: 10),
-                          DropdownButton<String>(
-                            value: selectedUnitDurasi,
-                            items: const [
-                              DropdownMenuItem(value: 'jam', child: Text('Jam')),
-                              DropdownMenuItem(value: 'hari', child: Text('Hari')),
-                              DropdownMenuItem(value: 'sesi', child: Text('Sesi / Round')),
-                            ],
-                            onChanged: (val) {
-                              if (val != null) {
-                                setModalState(() => selectedUnitDurasi = val);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: catatanCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Catatan Khusus (misal: No Plat / Seri / No Meja)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ],
+                        );
+                      },
+                label: Text(
+                  simpanKeKatalog ? 'Simpan $tipeLabel' : 'Masukkan ke Keranjang',
                 ),
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue),
-                onPressed: () {
-                  final nama = namaCtrl.text.trim();
-                  final harga = double.tryParse(hargaCtrl.text) ?? 0.0;
-                  final qty = int.tryParse(qtyCtrl.text) ?? 1;
-                  final durasi = int.tryParse(durasiCtrl.text) ?? 1;
-
-                  if (nama.isEmpty || harga <= 0) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Nama dan harga valid wajib diisi!')),
-                    );
-                    return;
-                  }
-
-                  pos.tambahItemKustom(
-                    nama: nama,
-                    harga: harga,
-                    kuantitas: qty,
-                    tipe: selectedTipe,
-                    durasi: durasi,
-                    unitDurasi: selectedUnitDurasi,
-                    catatan: catatanCtrl.text.trim(),
-                  );
-
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: AppTheme.accentGreen,
-                      content: Text('Item "$nama" (${selectedTipe.name.toUpperCase()}) ditambahkan ke keranjang!'),
-                    ),
-                  );
-                },
-                child: const Text('Tambahkan ke Kasir'),
               ),
             ],
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      namaCtrl.dispose();
+      skuCtrl.dispose();
+      hargaBeliCtrl.dispose();
+      hargaJualCtrl.dispose();
+      marginPercentCtrl.dispose();
+      stokCtrl.dispose();
+      minStokCtrl.dispose();
+      qtyCtrl.dispose();
+      durasiCtrl.dispose();
+      catatanCtrl.dispose();
+    });
   }
+
+  // =========================================================================
+  // FITUR EDITABLE KASIR: EDIT ITEM & ATUR PELANGGAN
+  // =========================================================================
 
   // 2. DIALOG EDIT DETAIL ITEM DI KERANJANG (HARGA, NAMA, DISKON ITEM, DURASI, CATATAN)
   void _showEditCartItemDialog(BuildContext context, CartItem item) {

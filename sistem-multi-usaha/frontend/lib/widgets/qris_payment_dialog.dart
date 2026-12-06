@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../models/qris_models.dart';
+import '../services/struk_service.dart';
 import '../theme/app_theme.dart';
 
 class QrisPaymentDialog extends StatefulWidget {
@@ -31,6 +33,7 @@ class QrisPaymentDialog extends StatefulWidget {
 
 class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
   final _currency = NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
+  final _waCtrl = TextEditingController();
 
   late QrisPaymentSession _session;
   late int _remainingSeconds;
@@ -59,6 +62,7 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
   @override
   void dispose() {
     _stopTimers();
+    _waCtrl.dispose();
     super.dispose();
   }
 
@@ -323,6 +327,55 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                               style: TextStyle(fontSize: 11, color: Color(0xFFB45309)),
                             ),
                           ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _waCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: InputDecoration(
+                            labelText: 'No. WhatsApp Pelanggan (Opsional)',
+                            hintText: '08123456789',
+                            filled: true,
+                            fillColor: Colors.white,
+                            prefixIcon: const Icon(Icons.phone_outlined, size: 18),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final rawWa = _waCtrl.text.trim();
+                              if (rawWa.isNotEmpty && StrukService.normalizeWaPhone(rawWa) == null) {
+                                setState(() => _statusMessage = 'Format nomor WhatsApp tidak valid (contoh: 08123456789).');
+                                return;
+                              }
+                              setState(() => _statusMessage = null);
+                              final text = StrukService.formatStrukQris(
+                                unitNama: widget.unitName,
+                                paymentCode: _session.paymentCode,
+                                baseAmount: _session.baseAmount,
+                                uniqueCode: _session.uniqueCode,
+                                totalAmount: _session.totalAmount,
+                                trxId: _session.trxId,
+                                gobizTxId: _session.gobizTxId,
+                              );
+                              final ok = await StrukService.launchWhatsAppStruk(
+                                rawPhone: rawWa.isEmpty ? null : rawWa,
+                                text: text,
+                              );
+                              if (!ok) {
+                                await Clipboard.setData(ClipboardData(text: text));
+                                if (mounted) {
+                                  setState(() => _statusMessage = 'WhatsApp tidak terbuka otomatis; teks struk disalin ke clipboard.');
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.chat_rounded, size: 16, color: AppTheme.accentGreen),
+                            label: const Text('Kirim Struk ke WhatsApp'),
+                          ),
+                        ),
                       ],
                     ),
                   ),

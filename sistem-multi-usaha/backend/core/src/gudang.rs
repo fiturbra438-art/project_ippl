@@ -1,10 +1,11 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
 };
 use chrono::Local;
+use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::auth::{
@@ -63,24 +64,78 @@ fn transfer_role_allowed(role: &str) -> bool {
 
 // ==================== 1. PERMINTAAN STOK ====================
 
+#[derive(Debug, Deserialize)]
+pub struct PermintaanStokQuery {
+    pub unit_id: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PermintaanStokRow {
+    id: i32,
+    owner_id: i32,
+    unit_id: i32,
+    product_id: Option<i32>,
+    nama_unit: String,
+    pemohon: String,
+    nama_produk: String,
+    jumlah_diminta: i32,
+    alasan: Option<String>,
+    waktu_pengajuan: chrono::NaiveDateTime,
+    status: String,
+    diproses_oleh: Option<String>,
+    waktu_diproses: Option<chrono::NaiveDateTime>,
+}
+
+fn map_status_permintaan(raw: &str) -> StatusPermintaanStok {
+    match raw {
+        "disetujui" => StatusPermintaanStok::Disetujui,
+        "ditolak" => StatusPermintaanStok::Ditolak,
+        "selesai" => StatusPermintaanStok::Selesai,
+        _ => StatusPermintaanStok::Pending,
+    }
+}
+
+fn restock_approval_role_allowed(role: &str) -> bool {
+    ["owner", "admin_gudang"].contains(&role)
+}
+
 pub async fn list_permintaan_stok(
     State(state): State<Arc<AppState>>,
     claims: Claims,
+    Query(q): Query<PermintaanStokQuery>,
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
     let unit_ids = match accessible_unit_ids(&state, &claims).await {
         Ok(ids) => ids,
         Err(response) => return response.into_response(),
     };
+    let filtered_units: Vec<i32> = match q.unit_id {
+        Some(uid) if uid > 0 => {
+            if !unit_ids.contains(&(uid as i32)) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(ApiResponse::<Vec<PermintaanStokModel>> {
+                        status: "error".to_string(),
+                        message: "Anda tidak memiliki akses ke unit usaha ini.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            vec![uid as i32]
+        }
+        _ => unit_ids,
+    };
 
-    let rows = sqlx::query_as::<_, (i32, i32, i32, String, String, String, i32, Option<String>, chrono::NaiveDateTime, String)>(
-        "SELECT id, owner_id, unit_id, nama_unit, pemohon, nama_produk, jumlah_diminta, alasan, waktu_pengajuan, status
+    let rows = sqlx::query_as::<_, PermintaanStokRow>(
+        "SELECT id, owner_id, unit_id, product_id, nama_unit, pemohon, nama_produk,
+                jumlah_diminta, alasan, waktu_pengajuan, status, diproses_oleh, waktu_diproses
          FROM stock_requests
          WHERE owner_id = $1 AND unit_id = ANY($2)
-         ORDER BY id DESC"
+         ORDER BY id DESC",
     )
     .bind(owner_id as i32)
-    .bind(&unit_ids)
+    .bind(&filtered_units)
     .fetch_all(&state.db)
     .await;
 
@@ -88,21 +143,21 @@ pub async fn list_permintaan_stok(
         Ok(list) => list
             .into_iter()
             .map(|r| PermintaanStokModel {
-                id: r.0 as i64,
-                owner_id: r.1 as i64,
-                unit_id: r.2 as i64,
-                nama_unit: r.3,
-                pemohon: r.4,
-                nama_produk: r.5,
-                jumlah_diminta: r.6,
-                alasan: r.7.unwrap_or_default(),
-                waktu_pengajuan: r.8.format("%Y-%m-%d %H:%M").to_string(),
-                status: match r.9.as_str() {
-                    "disetujui" => StatusPermintaanStok::Disetujui,
-                    "ditolak" => StatusPermintaanStok::Ditolak,
-                    "selesai" => StatusPermintaanStok::Selesai,
-                    _ => StatusPermintaanStok::Pending,
-                },
+                id: r.id as i64,
+                owner_id: r.owner_id as i64,
+                unit_id: r.unit_id as i64,
+                product_id: r.product_id.map(|p| p as i64),
+                nama_unit: r.nama_unit,
+                pemohon: r.pemohon,
+                nama_produk: r.nama_produk,
+                jumlah_diminta: r.jumlah_diminta,
+                alasan: r.alasan.unwrap_or_default(),
+                waktu_pengajuan: r.waktu_pengajuan.format("%Y-%m-%d %H:%M").to_string(),
+                status: map_status_permintaan(&r.status),
+                diproses_oleh: r.diproses_oleh,
+                waktu_diproses: r
+                    .waktu_diproses
+                    .map(|t| t.format("%Y-%m-%d %H:%M").to_string()),
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -167,6 +222,90 @@ pub async fn create_permintaan_stok(
             .into_response();
     }
 
+    // Resolve tautan produk di inventori unit agar saat disetujui stok langsung bertambah akurat
+    let (resolved_product_id, resolved_nama_produk): (Option<i32>, String) =
+        if let Some(pid) = payload.product_id.filter(|&id| id > 0) {
+            let found: Option<(i32, String, Option<String>)> = sqlx::query_as(
+                "SELECT p.id, p.nama, p.kategori
+                 FROM products p
+                 JOIN inventories i ON i.product_id = p.id
+                 WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3
+                 LIMIT 1",
+            )
+            .bind(pid as i32)
+            .bind(owner_id as i32)
+            .bind(payload.unit_id as i32)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
+
+            match found {
+                Some((id, nama, kategori)) => {
+                    if kategori
+                        .as_deref()
+                        .unwrap_or("")
+                        .eq_ignore_ascii_case("jasa")
+                    {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(ApiResponse::<PermintaanStokModel> {
+                                status: "error".to_string(),
+                                message:
+                                    "Item bertipe jasa tidak memerlukan permintaan tambah stok."
+                                        .to_string(),
+                                data: None,
+                            }),
+                        )
+                            .into_response();
+                    }
+                    (Some(id), nama)
+                }
+                None => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(ApiResponse::<PermintaanStokModel> {
+                            status: "error".to_string(),
+                            message: "Produk tidak ditemukan pada unit usaha ini.".to_string(),
+                            data: None,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            let trimmed = payload.nama_produk.trim();
+            if trimmed.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiResponse::<PermintaanStokModel> {
+                        status: "error".to_string(),
+                        message: "Nama produk wajib diisi.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            let by_name: Option<(i32, String)> = sqlx::query_as(
+                "SELECT p.id, p.nama
+                 FROM products p
+                 JOIN inventories i ON i.product_id = p.id
+                 WHERE p.owner_id = $1 AND i.unit_id = $2
+                   AND LOWER(p.nama) = LOWER($3)
+                   AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
+                 LIMIT 1",
+            )
+            .bind(owner_id as i32)
+            .bind(payload.unit_id as i32)
+            .bind(trimmed)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
+            match by_name {
+                Some((id, nama)) => (Some(id), nama),
+                None => (None, trimmed.to_string()),
+            }
+        };
+
     // Ambil nama unit
     let nama_unit: String = sqlx::query_scalar("SELECT nama FROM business_units WHERE id = $1")
         .bind(payload.unit_id as i32)
@@ -177,15 +316,16 @@ pub async fn create_permintaan_stok(
         .unwrap_or_else(|| "Unit Usaha".to_string());
 
     let row: Result<(i32,), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO stock_requests (owner_id, unit_id, nama_unit, pemohon, nama_produk, jumlah_diminta, alasan, waktu_pengajuan, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now(), 'pending')
-         RETURNING id"
+        "INSERT INTO stock_requests (owner_id, unit_id, product_id, nama_unit, pemohon, nama_produk, jumlah_diminta, alasan, waktu_pengajuan, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), 'pending')
+         RETURNING id",
     )
     .bind(owner_id as i32)
     .bind(payload.unit_id as i32)
+    .bind(resolved_product_id)
     .bind(&nama_unit)
     .bind(&pemohon)
-    .bind(&payload.nama_produk)
+    .bind(&resolved_nama_produk)
     .bind(payload.jumlah_diminta)
     .bind(&payload.alasan)
     .fetch_one(&state.db)
@@ -197,21 +337,25 @@ pub async fn create_permintaan_stok(
                 id: r.0 as i64,
                 owner_id,
                 unit_id: payload.unit_id,
+                product_id: resolved_product_id.map(|p| p as i64),
                 nama_unit,
                 pemohon,
-                nama_produk: payload.nama_produk,
+                nama_produk: resolved_nama_produk,
                 jumlah_diminta: payload.jumlah_diminta,
                 alasan: payload.alasan,
                 waktu_pengajuan: Local::now().format("%Y-%m-%d %H:%M").to_string(),
                 status: StatusPermintaanStok::Pending,
+                diproses_oleh: None,
+                waktu_diproses: None,
             };
 
             (
                 StatusCode::CREATED,
                 Json(ApiResponse::<PermintaanStokModel> {
                     status: "success".to_string(),
-                    message: "Pengajuan permintaan stok tersimpan permanen di database PostgreSQL."
-                        .to_string(),
+                    message:
+                        "Pengajuan permintaan stok tersimpan permanen dan menunggu persetujuan Owner / Admin Gudang."
+                            .to_string(),
                     data: Some(new_permintaan),
                 }),
             )
@@ -235,62 +379,340 @@ pub async fn update_status_permintaan(
     Path(id): Path<i64>,
     Json(payload): Json<UpdateStatusPermintaanRequest>,
 ) -> impl IntoResponse {
-    if !transfer_role_allowed(&claims.role) {
+    if !restock_approval_role_allowed(&claims.role) {
         return (
             StatusCode::FORBIDDEN,
-            Json(ApiResponse::<TransferStokModel> {
+            Json(ApiResponse::<PermintaanStokModel> {
                 status: "error".to_string(),
-                message: "Role tidak berwenang mengajukan transfer stok.".to_string(),
+                message:
+                    "Hanya Owner atau Admin Gudang yang berwenang menyetujui atau menolak permintaan restok."
+                        .to_string(),
                 data: None,
             }),
         )
             .into_response();
     }
-    let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stock_requests r WHERE r.id = $1 AND r.owner_id = $2 AND EXISTS(SELECT 1 FROM business_units u WHERE u.id = r.unit_id AND ($3 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.user_id = $4 AND uu.unit_id = u.id))))")
-        .bind(id as i32).bind(claims.owner_id as i32).bind(claims.role == "owner").bind(claims.user_id)
-        .fetch_one(&state.db).await.unwrap_or(false);
-    if !allowed {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: "Akses permintaan stok ditolak.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response();
-    }
-    let status_str = format!("{:?}", payload.status).to_lowercase();
-    let res = sqlx::query("UPDATE stock_requests SET status = $1 WHERE id = $2 AND owner_id = $3")
-        .bind(&status_str)
-        .bind(id as i32)
-        .bind(claims.owner_id as i32)
-        .execute(&state.db)
-        .await;
 
-    match res {
-        Ok(_) => (
-            StatusCode::OK,
-            Json(ApiResponse::<()> {
-                status: "success".to_string(),
+    if payload.status == StatusPermintaanStok::Pending {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<PermintaanStokModel> {
+                status: "error".to_string(),
+                message: "Status tujuan permintaan stok harus 'disetujui' atau 'ditolak'."
+                    .to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<PermintaanStokModel> {
+                    status: "error".to_string(),
+                    message: format!("Gagal memulai transaksi database: {e}"),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let req_row: Option<PermintaanStokRow> = match sqlx::query_as(
+        "SELECT id, owner_id, unit_id, product_id, nama_unit, pemohon, nama_produk,
+                jumlah_diminta, alasan, waktu_pengajuan, status, diproses_oleh, waktu_diproses
+         FROM stock_requests
+         WHERE id = $1 AND owner_id = $2
+         FOR UPDATE",
+    )
+    .bind(id as i32)
+    .bind(claims.owner_id as i32)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<PermintaanStokModel> {
+                    status: "error".to_string(),
+                    message: format!("Gagal membaca permintaan stok: {e}"),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(req) = req_row else {
+        let _ = tx.rollback().await;
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<PermintaanStokModel> {
+                status: "error".to_string(),
+                message: "Permintaan stok tidak ditemukan.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    };
+
+    if let Err(err_resp) =
+        ensure_unit_access_with_executor(&mut *tx, &state.metrics, &claims, req.unit_id as i64)
+            .await
+    {
+        let _ = tx.rollback().await;
+        return err_resp.into_response();
+    }
+
+    if req.status != "pending" {
+        let _ = tx.rollback().await;
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<PermintaanStokModel> {
+                status: "error".to_string(),
                 message: format!(
-                    "Status permintaan stok #{} berhasil diperbarui ke: {}",
-                    id, status_str
+                    "Permintaan stok #{} sudah diproses sebelumnya (status: {}).",
+                    id, req.status
                 ),
                 data: None,
             }),
         )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse::<()> {
+            .into_response();
+    }
+
+    let approver_name: String = sqlx::query_scalar("SELECT nama FROM users WHERE id = $1")
+        .bind(claims.user_id as i32)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| claims.sub.clone());
+
+    let is_approve = matches!(
+        payload.status,
+        StatusPermintaanStok::Disetujui | StatusPermintaanStok::Selesai
+    );
+    let next_status_str = if is_approve { "disetujui" } else { "ditolak" };
+    let mut final_product_id = req.product_id;
+    let mut new_stock_qty: Option<i32> = None;
+
+    if is_approve {
+        // Cari inventori produk target pada unit ini (prioritas product_id, fallback nama produk)
+        let inv_target: Option<(i32, i32, String)> = if let Some(pid) = req.product_id {
+            sqlx::query_as(
+                "SELECT i.id, p.id, p.nama
+                 FROM inventories i
+                 JOIN products p ON p.id = i.product_id
+                 WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3
+                 FOR UPDATE OF i",
+            )
+            .bind(pid)
+            .bind(claims.owner_id as i32)
+            .bind(req.unit_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap_or(None)
+        } else {
+            sqlx::query_as(
+                "SELECT i.id, p.id, p.nama
+                 FROM inventories i
+                 JOIN products p ON p.id = i.product_id
+                 WHERE p.owner_id = $1 AND i.unit_id = $2
+                   AND LOWER(p.nama) = LOWER($3)
+                   AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
+                 ORDER BY p.id ASC
+                 LIMIT 1
+                 FOR UPDATE OF i",
+            )
+            .bind(claims.owner_id as i32)
+            .bind(req.unit_id)
+            .bind(&req.nama_produk)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap_or(None)
+        };
+
+        let Some((inventory_id, resolved_pid, _product_nama)) = inv_target else {
+            let _ = tx.rollback().await;
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::<PermintaanStokModel> {
+                    status: "error".to_string(),
+                    message: format!(
+                        "Produk '{}' tidak ditemukan pada inventori unit {}, sehingga restok otomatis gagal.",
+                        req.nama_produk, req.nama_unit
+                    ),
+                    data: None,
+                }),
+            )
+                .into_response();
+        };
+
+        final_product_id = Some(resolved_pid);
+
+        // 1. Tambah stok fisik secara atomik di tabel inventories
+        let updated_qty: Result<i32, sqlx::Error> = sqlx::query_scalar(
+            "UPDATE inventories SET qty = qty + $1 WHERE id = $2 RETURNING qty",
+        )
+        .bind(req.jumlah_diminta)
+        .bind(inventory_id)
+        .fetch_one(&mut *tx)
+        .await;
+
+        let stok_terbaru = match updated_qty {
+            Ok(q) => q,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<PermintaanStokModel> {
+                        status: "error".to_string(),
+                        message: format!("Gagal memperbarui stok inventori: {e}"),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+        };
+        new_stock_qty = Some(stok_terbaru);
+
+        // 2. Catat riwayat mutasi stok masuk di stock_movements
+        if let Err(e) = sqlx::query(
+            "INSERT INTO stock_movements (
+                 inventory_id, tipe, qty, tanggal, unit_asal_id, unit_tujuan_id,
+                 dicatat_oleh, status, waktu_terima, diterima_oleh, created_at
+             )
+             VALUES ($1, 'masuk', $2, now(), NULL, $3, $4, 'diterima', now(), $4, now())",
+        )
+        .bind(inventory_id)
+        .bind(req.jumlah_diminta)
+        .bind(req.unit_id)
+        .bind(claims.user_id as i32)
+        .execute(&mut *tx)
+        .await
+        {
+            let _ = tx.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<PermintaanStokModel> {
+                    status: "error".to_string(),
+                    message: format!("Gagal mencatat riwayat mutasi masuk: {e}"),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    // 3. Perbarui status permintaan stok & catat siapa yang memproses
+    if let Err(e) = sqlx::query(
+        "UPDATE stock_requests
+         SET status = $1,
+             product_id = COALESCE(product_id, $2),
+             diproses_oleh = $3,
+             waktu_diproses = now()
+         WHERE id = $4 AND owner_id = $5",
+    )
+    .bind(next_status_str)
+    .bind(final_product_id)
+    .bind(&approver_name)
+    .bind(id as i32)
+    .bind(claims.owner_id as i32)
+    .execute(&mut *tx)
+    .await
+    {
+        let _ = tx.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<PermintaanStokModel> {
                 status: "error".to_string(),
-                message: format!("Gagal update status: {}", e),
+                message: format!("Gagal memperbarui status permintaan stok: {e}"),
                 data: None,
             }),
         )
-            .into_response(),
+            .into_response();
     }
+
+    // 4. Catat audit log
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail)
+         VALUES ($1, $2, $3, $4, 'Gudang', $5, $6)",
+    )
+    .bind(claims.owner_id as i32)
+    .bind(&claims.sub)
+    .bind(&claims.role)
+    .bind(if is_approve {
+        "Setujui restok otomatis"
+    } else {
+        "Tolak permintaan stok"
+    })
+    .bind(format!("Permintaan Stok #{id}"))
+    .bind(if let Some(stok_now) = new_stock_qty {
+        format!(
+            "Produk '{}' unit '{}' +{} unit (stok sekarang: {})",
+            req.nama_produk, req.nama_unit, req.jumlah_diminta, stok_now
+        )
+    } else {
+        format!(
+            "Permintaan '{}' unit '{}' ({} unit) ditolak",
+            req.nama_produk, req.nama_unit, req.jumlah_diminta
+        )
+    })
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(e) = tx.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<PermintaanStokModel> {
+                status: "error".to_string(),
+                message: format!("Gagal commit persetujuan restok: {e}"),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let updated_model = PermintaanStokModel {
+        id: req.id as i64,
+        owner_id: req.owner_id as i64,
+        unit_id: req.unit_id as i64,
+        product_id: final_product_id.map(|p| p as i64),
+        nama_unit: req.nama_unit.clone(),
+        pemohon: req.pemohon.clone(),
+        nama_produk: req.nama_produk.clone(),
+        jumlah_diminta: req.jumlah_diminta,
+        alasan: req.alasan.unwrap_or_default(),
+        waktu_pengajuan: req.waktu_pengajuan.format("%Y-%m-%d %H:%M").to_string(),
+        status: map_status_permintaan(next_status_str),
+        diproses_oleh: Some(approver_name),
+        waktu_diproses: Some(now_str),
+    };
+
+    let msg = if let Some(stok_now) = new_stock_qty {
+        format!(
+            "Permintaan restok #{} disetujui. Stok '{}' otomatis bertambah +{} (stok sekarang: {}).",
+            id, req.nama_produk, req.jumlah_diminta, stok_now
+        )
+    } else {
+        format!("Permintaan stok #{} telah ditolak.", id)
+    };
+
+    (
+        StatusCode::OK,
+        Json(ApiResponse::<PermintaanStokModel> {
+            status: "success".to_string(),
+            message: msg,
+            data: Some(updated_model),
+        }),
+    )
+        .into_response()
 }
 
 // ==================== 2. STOK OPNAME ====================

@@ -5,6 +5,7 @@ import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/usaha_provider.dart';
 import '../providers/notifikasi_provider.dart';
+import '../providers/permintaan_stok_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
@@ -20,8 +21,27 @@ import 'notifikasi_screen.dart';
 import 'manager_dashboard_screen.dart';
 import 'login_screen.dart';
 
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final auth = context.read<AuthProvider>();
+      final role = auth.currentUser?.role;
+      if (auth.isAuthenticated && role == UserRole.owner) {
+        Provider.of<NotifikasiProvider?>(context, listen: false)?.fetchNotifikasiFromApi();
+        Provider.of<PermintaanStokProvider?>(context, listen: false)?.fetchPermintaanFromApi();
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -224,10 +244,16 @@ class DashboardScreen extends StatelessWidget {
           _buildActionChip(context, Icons.warehouse_rounded, 'Transfer & Opname Gudang', () {
             AppNavigator.pushFullscreen(context, const GudangScreen());
           }),
-        if (role == UserRole.owner || role == UserRole.manager)
-          _buildActionChip(context, Icons.add_shopping_cart_rounded, 'Pengajuan Stok (Manager)', () {
-            AppNavigator.pushFullscreen(context, const PermintaanStokScreen());
-          }),
+        if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang)
+          Builder(
+            builder: (ctx) {
+              final pending = Provider.of<PermintaanStokProvider?>(ctx)?.pendingCount ?? 0;
+              final label = pending > 0 ? 'Permintaan Stok ($pending)' : 'Permintaan Stok';
+              return _buildActionChip(context, Icons.add_shopping_cart_rounded, label, () {
+                AppNavigator.pushFullscreen(context, const PermintaanStokScreen());
+              });
+            },
+          ),
         if (role == UserRole.owner)
           _buildActionChip(context, Icons.auto_awesome_rounded, 'AI Intelligence Suite', () {
             AppNavigator.pushFullscreen(context, const AiHubScreen());
@@ -532,6 +558,7 @@ class DashboardScreen extends StatelessWidget {
           ListTile(leading: const Icon(Icons.dashboard_rounded, color: AppTheme.primaryBlue), title: const Text('Dashboard'), onTap: () => Navigator.pop(context)),
           ListTile(leading: const Icon(Icons.point_of_sale_rounded), title: const Text('Kasir POS'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PosScreen()))),
           ListTile(leading: const Icon(Icons.warehouse_rounded), title: const Text('Gudang & Transfer'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GudangScreen()))),
+          ListTile(leading: const Icon(Icons.add_shopping_cart_rounded), title: const Text('Permintaan Stok'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PermintaanStokScreen()))),
           ListTile(leading: const Icon(Icons.auto_awesome_rounded), title: const Text('AI Suite (Owner)'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiHubScreen()))),
           ListTile(leading: const Icon(Icons.smart_toy_rounded), title: const Text('Chatbot BI AI'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAiScreen()))),
           ListTile(leading: const Icon(Icons.people_outline_rounded), title: const Text('Pengguna & Audit'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserManagementScreen()))),

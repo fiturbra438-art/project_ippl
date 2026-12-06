@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:frontend_multi_usaha/models/laporan.dart';
+import 'package:frontend_multi_usaha/models/produk.dart';
 import 'package:frontend_multi_usaha/models/qris_models.dart';
 import 'package:frontend_multi_usaha/providers/auth_provider.dart';
 import 'package:frontend_multi_usaha/providers/pos_provider.dart';
 import 'package:frontend_multi_usaha/services/csv_import_service.dart';
 import 'package:frontend_multi_usaha/services/laporan_csv.dart';
+import 'package:frontend_multi_usaha/services/struk_service.dart';
 import 'package:frontend_multi_usaha/services/token_storage.dart';
 import 'package:frontend_multi_usaha/widgets/qris_payment_dialog.dart';
 import 'package:frontend_multi_usaha/widgets/qris_quick_charge_dialog.dart';
@@ -196,5 +198,63 @@ void main() {
     expect(capturedUseUnique, false);
     expect(find.text('Nominal Tagihan QRIS'), findsOneWidget);
     expect(find.text('Kode Unik QRIS'), findsNothing);
+  });
+
+  test('StrukService normalizes Indonesian WA numbers and builds wa.me URI', () {
+    expect(StrukService.normalizeWaPhone('0812-3456-789'), '628123456789');
+    expect(StrukService.normalizeWaPhone('+62 813 9999 0000'), '6281399990000');
+    expect(StrukService.normalizeWaPhone('81234567890'), '6281234567890');
+    expect(StrukService.normalizeWaPhone('123'), isNull);
+    expect(StrukService.normalizeWaPhone(''), isNull);
+
+    final withPhone = StrukService.buildWhatsAppUri(
+      rawPhone: '08123456789',
+      text: 'Struk #1',
+    );
+    expect(withPhone.host, 'wa.me');
+    expect(withPhone.path, '/628123456789');
+    expect(withPhone.queryParameters['text'], 'Struk #1');
+
+    final withoutPhone = StrukService.buildWhatsAppUri(
+      rawPhone: null,
+      text: 'Struk #2',
+    );
+    expect(withoutPhone.host, 'wa.me');
+    expect(withoutPhone.path, '/');
+    expect(withoutPhone.queryParameters['text'], 'Struk #2');
+  });
+
+  test('ProdukModel differentiates barang, jasa, and rental stock alerts', () {
+    final jasa = ProdukModel(
+      id: 101,
+      unitId: 1,
+      nama: 'Cuci Sepatu',
+      sku: 'JSA-01',
+      hargaBeli: 0,
+      hargaJual: 35000,
+      stok: 0,
+      minStok: 0,
+      tipe: 'jasa',
+      satuan: 'layanan',
+    );
+    expect(jasa.isJasa, true);
+    expect(jasa.isBarang, false);
+    expect(jasa.isRental, false);
+    expect(jasa.isStokKritis, false);
+
+    final rental = ProdukModel(
+      id: 102,
+      unitId: 1,
+      nama: 'PS5',
+      sku: 'RNT-01',
+      hargaBeli: 0,
+      hargaJual: 20000,
+      stok: 1,
+      minStok: 1,
+      tipe: 'rental',
+      satuan: 'jam',
+    );
+    expect(rental.isRental, true);
+    expect(rental.isStokKritis, true);
   });
 }

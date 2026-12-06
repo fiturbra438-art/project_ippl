@@ -7,6 +7,8 @@ class ProdukModel {
   final double hargaJual;
   final int stok;
   final int minStok;
+  final String tipe; // 'barang' | 'jasa' | 'rental'
+  final String satuan; // 'pcs' | 'layanan' | 'jam' | 'hari' | 'sesi'
 
   ProdukModel({
     required this.id,
@@ -17,8 +19,14 @@ class ProdukModel {
     required this.hargaJual,
     required this.stok,
     this.minStok = 5,
+    this.tipe = 'barang',
+    this.satuan = 'pcs',
   });
 
+  bool get isJasa => tipe == 'jasa';
+  bool get isRental => tipe == 'rental';
+  bool get isBarang => !isJasa && !isRental;
+
   double get marginKeuntungan => hargaJual - hargaBeli;
-  bool get isStokKritis => stok <= minStok;
+  bool get isStokKritis => !isJasa && stok <= minStok;
 }

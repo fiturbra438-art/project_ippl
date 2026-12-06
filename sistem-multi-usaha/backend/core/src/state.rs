@@ -194,6 +194,26 @@ impl AppState {
         .await
         .expect("Migrasi database gagal");
 
+        // 1e-bis. Kolom tautan produk & audit proses untuk permintaan tambah stok (restok langsung)
+        sqlx::query(
+            "ALTER TABLE stock_requests ADD COLUMN IF NOT EXISTS product_id INT REFERENCES products(id) ON DELETE SET NULL",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi stock_requests.product_id gagal");
+        sqlx::query(
+            "ALTER TABLE stock_requests ADD COLUMN IF NOT EXISTS diproses_oleh VARCHAR(150)",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi stock_requests.diproses_oleh gagal");
+        sqlx::query(
+            "ALTER TABLE stock_requests ADD COLUMN IF NOT EXISTS waktu_diproses TIMESTAMP",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi stock_requests.waktu_diproses gagal");
+
         // 1f. Kolom periode_omzet dan sinkronisasi casing kategori_portofolio di business_units
         sqlx::query("ALTER TABLE business_units ADD COLUMN IF NOT EXISTS periode_omzet VARCHAR(7) NOT NULL DEFAULT to_char(CURRENT_DATE, 'YYYY-MM')")
             .execute(&pool)
@@ -442,11 +462,22 @@ impl AppState {
              ) tx ON tx.unit_id = u.id
              LEFT JOIN (
                  SELECT
-                     unit_id,
-                     COUNT(DISTINCT product_id) AS total_item_terdaftar,
-                     COALESCE(SUM(CASE WHEN qty <= min_stock THEN 1 ELSE 0 END), 0) AS jumlah_stok_kritis
-                 FROM inventories
-                 GROUP BY unit_id
+                     i.unit_id,
+                     COUNT(DISTINCT i.product_id) AS total_item_terdaftar,
+                     COALESCE(
+                         SUM(
+                             CASE
+                                 WHEN LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
+                                      AND i.qty <= i.min_stock
+                                 THEN 1
+                                 ELSE 0
+                             END
+                         ),
+                         0
+                     ) AS jumlah_stok_kritis
+                 FROM inventories i
+                 JOIN products p ON p.id = i.product_id
+                 GROUP BY i.unit_id
              ) inv ON inv.unit_id = u.id",
         )
         .execute(&pool)
