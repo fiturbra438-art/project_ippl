@@ -9,13 +9,13 @@ import '../providers/permintaan_stok_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import '../widgets/app_navigator.dart';
 import 'usaha_screen.dart';
 import 'pos_screen.dart';
 import 'gudang_screen.dart';
 import 'permintaan_stok_screen.dart';
 import 'ai_hub_screen.dart';
-import 'chat_ai_screen.dart';
 import 'user_management_screen.dart';
 import 'notifikasi_screen.dart';
 import 'manager_dashboard_screen.dart';
@@ -74,6 +74,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               centerTitle: false,
               title: Text(
                 'MultiUsaha (${auth.currentUser?.role.label ?? "Owner"})',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold, fontSize: 18),
               ),
               actions: [
@@ -93,10 +95,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                   ],
                 ),
+                IconButton(
+                  tooltip: 'Keluar / Logout',
+                  icon: const Icon(Icons.logout_rounded, color: Color(0xFFDC2626)),
+                  onPressed: () => AppMobileDrawer.confirmLogout(context),
+                ),
               ],
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'dashboard') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'dashboard'),
@@ -133,19 +140,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final isOwner = auth.isOwner;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 16,
+      runSpacing: 12,
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 6,
               children: [
                 Text(
                   'Dashboard ${auth.currentUser?.role.label ?? "Owner"}',
                   style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.textPrimary),
                 ),
-                const SizedBox(width: 12),
                 _buildRoleTag(auth.currentUser?.role ?? UserRole.owner),
               ],
             ),
@@ -159,6 +171,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         ),
         Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             // Unit Selector
             Builder(
@@ -173,21 +186,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 final safeSelected = allowedValues.contains(auth.selectedUnitId)
                     ? auth.selectedUnitId
                     : (allowedValues.isNotEmpty ? allowedValues.first : null);
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppTheme.cardBorder)),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<int?>(
-                      value: allowedValues.contains(safeSelected) ? safeSelected : null,
-                      hint: const Text('Pilih Unit'),
-                      items: [
-                        if (isOwner)
-                          const DropdownMenuItem<int?>(value: null, child: Text('🏢 Konsolidasi Semua Unit')),
-                        ...accessible.map((u) {
-                          return DropdownMenuItem<int?>(value: u.id, child: Text('📍 ${u.nama}'));
-                        }),
-                      ],
-                      onChanged: (val) => auth.setSelectedUnit(val),
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppTheme.cardBorder)),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<int?>(
+                        isExpanded: true,
+                        value: allowedValues.contains(safeSelected) ? safeSelected : null,
+                        hint: const Text('Pilih Unit', overflow: TextOverflow.ellipsis),
+                        items: [
+                          if (isOwner)
+                            const DropdownMenuItem<int?>(value: null, child: Text('🏢 Konsolidasi Semua Unit', overflow: TextOverflow.ellipsis)),
+                          ...accessible.map((u) {
+                            return DropdownMenuItem<int?>(value: u.id, child: Text('📍 ${u.nama}', overflow: TextOverflow.ellipsis));
+                          }),
+                        ],
+                        onChanged: (val) => auth.setSelectedUnit(val),
+                      ),
                     ),
                   ),
                 );
@@ -360,17 +377,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(12)), child: Icon(icon, color: iconColor, size: 22)),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(color: isBadgePositive ? AppTheme.lightGreenBg : const Color(0xFFFEF2F2), borderRadius: BorderRadius.circular(20)),
-                child: Text(badgeText, style: TextStyle(color: isBadgePositive ? AppTheme.accentGreen : const Color(0xFFEF4444), fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: isBadgePositive ? AppTheme.lightGreenBg : const Color(0xFFFEF2F2), borderRadius: BorderRadius.circular(20)),
+                  child: Text(
+                    badgeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: isBadgePositive ? AppTheme.accentGreen : const Color(0xFFEF4444), fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 16),
-          Text(title, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
           const SizedBox(height: 6),
-          Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+          ),
         ],
       ),
     );
@@ -391,7 +420,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Unit Usaha Aktif & Klasifikasi BCG', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+            const Expanded(
+              child: Text(
+                'Unit Usaha Aktif & Klasifikasi BCG',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+              ),
+            ),
+            const SizedBox(width: 8),
             TextButton(
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UsahaScreen())),
               child: const Text('Kelola Unit', style: TextStyle(color: AppTheme.primaryBlue)),
@@ -433,46 +470,101 @@ class _DashboardScreenState extends State<DashboardScreen> {
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
               final usaha = list[index];
+              final isCompact = ResponsiveLayout.isCompactPhone(context);
               return Container(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.cardBorder)),
-                child: Row(
-                  children: [
-                    CircleAvatar(radius: 22, backgroundColor: AppTheme.lightBlueBg, child: const Icon(Icons.storefront_rounded, color: AppTheme.primaryBlue, size: 24)),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
+                child: isCompact
+                    ? Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              Text(usaha.nama, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textPrimary)),
-                              const SizedBox(width: 8),
-                              _buildTag(usaha.kategoriPortofolio),
+                              const CircleAvatar(radius: 20, backgroundColor: AppTheme.lightBlueBg, child: Icon(Icons.storefront_rounded, color: AppTheme.primaryBlue, size: 22)),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(usaha.nama, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.textPrimary)),
+                                        _buildTag(usaha.kategoriPortofolio),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text('${usaha.jenisUsaha} • ${usaha.lokasi}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
-                          const SizedBox(height: 4),
-                          Text('${usaha.jenisUsaha} • ${usaha.lokasi}', style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+                          const Divider(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 12,
+                              runSpacing: 4,
+                              children: [
+                                Text(currency.format(usaha.pendapatanBulanIni), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.primaryBlue)),
+                                Text(
+                                  'Laba: ${currency.format(usaha.labaBersih)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: usaha.labaBersih >= 0 ? AppTheme.accentGreen : const Color(0xFFDC2626),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          const CircleAvatar(radius: 22, backgroundColor: AppTheme.lightBlueBg, child: Icon(Icons.storefront_rounded, color: AppTheme.primaryBlue, size: 24)),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(usaha.nama, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textPrimary)),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _buildTag(usaha.kategoriPortofolio),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text('${usaha.jenisUsaha} • ${usaha.lokasi}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(currency.format(usaha.pendapatanBulanIni), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.primaryBlue)),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Laba: ${currency.format(usaha.labaBersih)}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: usaha.labaBersih >= 0 ? AppTheme.accentGreen : const Color(0xFFDC2626),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(currency.format(usaha.pendapatanBulanIni), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.primaryBlue)),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Laba: ${currency.format(usaha.labaBersih)}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: usaha.labaBersih >= 0 ? AppTheme.accentGreen : const Color(0xFFDC2626),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
               );
             },
           ),
@@ -503,6 +595,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _buildAllocationRecommendationCard(BuildContext context) {
     final isOwner = context.watch<AuthProvider>().isOwner;
     if (!isOwner) return const SizedBox.shrink();
+    final isCompact = ResponsiveLayout.isCompactPhone(context);
+
+    final ctaButton = ElevatedButton(
+      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiHubScreen())),
+      style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen, foregroundColor: Colors.white),
+      child: const Text('Buka AI Suite'),
+    );
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -510,60 +609,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
         gradient: const LinearGradient(colors: [Color(0xFF1E40AF), Color(0xFF2563EB)], begin: Alignment.topLeft, end: Alignment.bottomRight),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Row(
-        children: [
-          Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.white.withAlpha(38), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 28)),
-          const SizedBox(width: 18),
-          Expanded(
-            child: Column(
+      child: isCompact
+          ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Text('Rekomendasi Realokasi Stok & Modal AI', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('AI menemukan surplus kas pada unit Cash Cow dan peluang realokasi stok fast-moving untuk mencegah stockout.', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 13, height: 1.4)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          ElevatedButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiHubScreen())),
-            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen, foregroundColor: Colors.white),
-            child: const Text('Buka AI Suite'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Drawer Mobile
-  Widget _buildNavigationDrawer(BuildContext context) {
-    final auth = context.watch<AuthProvider>();
-
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          DrawerHeader(
-            decoration: const BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                const Text('MultiUsaha', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 4),
-                Text('User: ${auth.currentUser?.nama} (${auth.currentUser?.role.label})', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.white.withAlpha(38), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 24)),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Rekomendasi Realokasi Stok & Modal AI', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold)),
+                          SizedBox(height: 4),
+                          Text('AI menemukan surplus kas pada unit Cash Cow dan peluang realokasi stok fast-moving untuk mencegah stockout.', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 12, height: 1.4)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(width: double.infinity, child: ctaButton),
+              ],
+            )
+          : Row(
+              children: [
+                Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.white.withAlpha(38), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 28)),
+                const SizedBox(width: 18),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Rekomendasi Realokasi Stok & Modal AI', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                      SizedBox(height: 4),
+                      Text('AI menemukan surplus kas pada unit Cash Cow dan peluang realokasi stok fast-moving untuk mencegah stockout.', style: TextStyle(color: Color(0xFFDBEAFE), fontSize: 13, height: 1.4)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                ctaButton,
               ],
             ),
-          ),
-          ListTile(leading: const Icon(Icons.dashboard_rounded, color: AppTheme.primaryBlue), title: const Text('Dashboard'), onTap: () => Navigator.pop(context)),
-          ListTile(leading: const Icon(Icons.point_of_sale_rounded), title: const Text('Kasir POS'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PosScreen()))),
-          ListTile(leading: const Icon(Icons.warehouse_rounded), title: const Text('Gudang & Transfer'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GudangScreen()))),
-          ListTile(leading: const Icon(Icons.add_shopping_cart_rounded), title: const Text('Permintaan Stok'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PermintaanStokScreen()))),
-          ListTile(leading: const Icon(Icons.auto_awesome_rounded), title: const Text('AI Suite (Owner)'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiHubScreen()))),
-          ListTile(leading: const Icon(Icons.smart_toy_rounded), title: const Text('Chatbot BI AI'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatAiScreen()))),
-          ListTile(leading: const Icon(Icons.people_outline_rounded), title: const Text('Pengguna & Audit'), onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserManagementScreen()))),
-        ],
-      ),
     );
   }
 

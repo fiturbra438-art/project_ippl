@@ -9,6 +9,7 @@ import '../providers/pos_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import '../widgets/app_navigator.dart';
 import '../widgets/qris_config_dialog.dart';
 import 'dashboard_screen.dart';
@@ -38,7 +39,7 @@ class UsahaScreen extends StatelessWidget {
               ],
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'usaha') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'usaha'),
@@ -53,7 +54,7 @@ class UsahaScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!isMobile) _buildDesktopHeader(context),
-                    const SizedBox(height: 20),
+                    if (!isMobile) const SizedBox(height: 20),
                     _buildFilterAndSearchBar(context),
                     const SizedBox(height: 20),
                     Expanded(
@@ -82,24 +83,27 @@ class UsahaScreen extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: const [
-            Text(
-              'Kelola Unit Usaha',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w800,
-                color: AppTheme.textPrimary,
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Kelola Unit Usaha',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.textPrimary,
+                ),
               ),
-            ),
-            SizedBox(height: 4),
-            Text(
-              'Daftar entitas usaha, monitoring profitabilitas, dan klasifikasi BCG.',
-              style: TextStyle(fontSize: 14, color: AppTheme.textSecondary),
-            ),
-          ],
+              SizedBox(height: 4),
+              Text(
+                'Daftar entitas usaha, monitoring profitabilitas, dan klasifikasi BCG.',
+                style: TextStyle(fontSize: 14, color: AppTheme.textSecondary),
+              ),
+            ],
+          ),
         ),
+        const SizedBox(width: 12),
         ElevatedButton.icon(
           onPressed: () => _showTambahUsahaDialog(context),
           icon: const Icon(Icons.add_rounded, size: 20),
@@ -112,50 +116,67 @@ class UsahaScreen extends StatelessWidget {
   Widget _buildFilterAndSearchBar(BuildContext context) {
     final provider = context.watch<UsahaProvider>();
     final categories = ['Semua', 'Star', 'Cash Cow', 'Question Mark', 'Dog'];
+    final isCompact = ResponsiveLayout.isCompactPhone(context);
+
+    final searchField = TextField(
+      onChanged: provider.setSearchQuery,
+      decoration: InputDecoration(
+        hintText: 'Cari usaha, jenis, atau lokasi...',
+        prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary),
+        filled: true,
+        fillColor: AppTheme.surfaceWhite,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: AppTheme.cardBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: AppTheme.primaryBlue, width: 1.5),
+        ),
+      ),
+    );
+
+    final filterDropdown = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceWhite,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.cardBorder),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          isExpanded: true,
+          value: provider.filterKategori,
+          icon: const Icon(Icons.filter_list_rounded, color: AppTheme.primaryBlue),
+          items: categories.map((cat) {
+            return DropdownMenuItem(
+              value: cat,
+              child: Text(cat, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+            );
+          }).toList(),
+          onChanged: (val) {
+            if (val != null) provider.setFilterKategori(val);
+          },
+        ),
+      ),
+    );
+
+    if (isCompact) {
+      return Column(
+        children: [
+          searchField,
+          const SizedBox(height: 10),
+          SizedBox(width: double.infinity, child: filterDropdown),
+        ],
+      );
+    }
 
     return Row(
       children: [
-        Expanded(
-          child: TextField(
-            onChanged: provider.setSearchQuery,
-            decoration: InputDecoration(
-              hintText: 'Cari usaha, jenis, atau lokasi...',
-              prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary),
-              filled: true,
-              fillColor: AppTheme.surfaceWhite,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppTheme.cardBorder),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppTheme.primaryBlue, width: 1.5),
-              ),
-            ),
-          ),
-        ),
+        Expanded(child: searchField),
         const SizedBox(width: 12),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: AppTheme.surfaceWhite,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.cardBorder),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: provider.filterKategori,
-              icon: const Icon(Icons.filter_list_rounded, color: AppTheme.primaryBlue),
-              items: categories.map((cat) {
-                return DropdownMenuItem(value: cat, child: Text(cat, style: const TextStyle(fontSize: 14)));
-              }).toList(),
-              onChanged: (val) {
-                if (val != null) provider.setFilterKategori(val);
-              },
-            ),
-          ),
-        ),
+        SizedBox(width: 190, child: filterDropdown),
       ],
     );
   }
@@ -217,6 +238,7 @@ class UsahaScreen extends StatelessWidget {
 
     if (isMobile) {
       return ListView.separated(
+        padding: const EdgeInsets.only(bottom: 80),
         itemCount: displayList.length,
         separatorBuilder: (_, __) => const SizedBox(height: 12),
         itemBuilder: (context, index) => _buildCardMobile(context, displayList[index], currency),
@@ -225,8 +247,8 @@ class UsahaScreen extends StatelessWidget {
 
     return GridView.builder(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 480,
-        mainAxisExtent: 250,
+        maxCrossAxisExtent: 560,
+        mainAxisExtent: 268,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,
       ),
@@ -262,10 +284,17 @@ class UsahaScreen extends StatelessWidget {
                   children: [
                     Text(
                       usaha.nama,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
                     ),
                     const SizedBox(height: 2),
-                    Text('${usaha.jenisUsaha} • ${usaha.lokasi}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                    Text(
+                      '${usaha.jenisUsaha} • ${usaha.lokasi}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                    ),
                   ],
                 ),
               ),
@@ -297,45 +326,60 @@ class UsahaScreen extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _buildMiniMetric('Pendapatan', currency.format(usaha.pendapatanBulanIni), AppTheme.textPrimary),
-              _buildMiniMetric('Laba Bersih', currency.format(usaha.labaBersih), AppTheme.accentGreen),
-              _buildMiniMetric('Growth', '+${usaha.pertumbuhanPersen}%', AppTheme.primaryBlue),
+              Flexible(child: _buildMiniMetric('Pendapatan', currency.format(usaha.pendapatanBulanIni), AppTheme.textPrimary)),
+              const SizedBox(width: 8),
+              Flexible(child: _buildMiniMetric('Laba Bersih', currency.format(usaha.labaBersih), AppTheme.accentGreen)),
+              const SizedBox(width: 8),
+              Flexible(child: _buildMiniMetric('Growth', '+${usaha.pertumbuhanPersen}%', AppTheme.primaryBlue)),
             ],
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               if (usaha.hasPos)
-                OutlinedButton.icon(
-                  onPressed: () {
-                    context.read<PosProvider>().setActiveUnit(usaha.id, usaha.nama);
-                    AppNavigator.pushFullscreen(context, const PosScreen());
-                  },
-                  icon: const Icon(Icons.point_of_sale_rounded, size: 16),
-                  label: const Text('Buka Kasir POS', style: TextStyle(fontSize: 12)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppTheme.primaryBlue,
-                    side: const BorderSide(color: AppTheme.secondaryBlue),
+                Flexible(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      context.read<PosProvider>().setActiveUnit(usaha.id, usaha.nama);
+                      AppNavigator.pushFullscreen(context, const PosScreen());
+                    },
+                    icon: const Icon(Icons.point_of_sale_rounded, size: 15),
+                    label: const Text('Kasir POS', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.primaryBlue,
+                      side: const BorderSide(color: AppTheme.secondaryBlue),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
                   ),
                 )
               else
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(8)),
-                  child: Row(
-                    children: const [
-                      Icon(Icons.inventory_2_outlined, size: 14, color: AppTheme.textSecondary),
-                      SizedBox(width: 6),
-                      Text('Unit Tanpa Kasir', style: TextStyle(fontSize: 11, color: AppTheme.textSecondary, fontWeight: FontWeight.bold)),
-                    ],
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(8)),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.inventory_2_outlined, size: 14, color: AppTheme.textSecondary),
+                        SizedBox(width: 6),
+                        Flexible(
+                          child: Text('Unit Tanpa Kasir', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: AppTheme.textSecondary, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+              const SizedBox(width: 6),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (usaha.hasPos && context.read<AuthProvider>().currentUser?.role == UserRole.owner)
                     IconButton(
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                      padding: EdgeInsets.zero,
                       tooltip: 'Atur QRIS GoBiz',
-                      icon: const Icon(Icons.qr_code_2_rounded, size: 20, color: AppTheme.accentGreen),
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 19, color: AppTheme.accentGreen),
                       onPressed: () {
                         showDialog(
                           context: context,
@@ -347,10 +391,13 @@ class UsahaScreen extends StatelessWidget {
                       },
                     ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    padding: EdgeInsets.zero,
                     tooltip: usaha.hasPos ? 'Matikan Fitur Kasir' : 'Aktifkan Fitur Kasir',
                     icon: Icon(
                       usaha.hasPos ? Icons.point_of_sale_rounded : Icons.money_off_csred_rounded,
-                      size: 20,
+                      size: 19,
                       color: usaha.hasPos ? AppTheme.primaryBlue : AppTheme.textMuted,
                     ),
                     onPressed: () async {
@@ -369,11 +416,18 @@ class UsahaScreen extends StatelessWidget {
                     },
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    padding: EdgeInsets.zero,
                     tooltip: 'Hapus Unit Usaha',
-                    icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Color(0xFFDC2626)),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 19, color: Color(0xFFDC2626)),
                     onPressed: () => _konfirmasiHapusUsaha(context, usaha),
                   ),
                   TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(44, 34),
+                    ),
                     onPressed: () => _showDetailUsahaDialog(context, usaha),
                     child: const Text('Detail', style: TextStyle(color: AppTheme.primaryBlue, fontSize: 13)),
                   ),
@@ -412,8 +466,11 @@ class UsahaScreen extends StatelessWidget {
           const SizedBox(height: 4),
           Text('${usaha.jenisUsaha} • ${usaha.lokasi}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               if (usaha.hasPos)
                 OutlinedButton.icon(
@@ -423,13 +480,20 @@ class UsahaScreen extends StatelessWidget {
                   },
                   icon: const Icon(Icons.point_of_sale_rounded, size: 16),
                   label: const Text('Kasir POS', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
                 )
               else
                 const Text('Tanpa Kasir', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (usaha.hasPos && context.read<AuthProvider>().currentUser?.role == UserRole.owner)
                     IconButton(
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                      padding: EdgeInsets.zero,
                       tooltip: 'Atur QRIS GoBiz',
                       icon: const Icon(Icons.qr_code_2_rounded, color: AppTheme.accentGreen),
                       onPressed: () {
@@ -443,11 +507,17 @@ class UsahaScreen extends StatelessWidget {
                       },
                     ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    padding: EdgeInsets.zero,
                     tooltip: 'Lihat Detail Unit',
                     icon: const Icon(Icons.info_outline_rounded, color: AppTheme.primaryBlue),
                     onPressed: () => _showDetailUsahaDialog(context, usaha),
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    padding: EdgeInsets.zero,
                     tooltip: usaha.hasPos ? 'Matikan Kasir' : 'Aktifkan Kasir',
                     icon: Icon(
                       usaha.hasPos ? Icons.point_of_sale_rounded : Icons.money_off_csred_rounded,
@@ -469,6 +539,9 @@ class UsahaScreen extends StatelessWidget {
                     },
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    padding: EdgeInsets.zero,
                     tooltip: 'Hapus Unit Usaha',
                     icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFDC2626)),
                     onPressed: () => _konfirmasiHapusUsaha(context, usaha),
@@ -527,165 +600,202 @@ class UsahaScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
-          width: 550,
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          usaha.nama,
-                          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${usaha.jenisUsaha} • ${usaha.lokasi}',
-                          style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _buildTag(usaha.kategoriPortofolio),
-                ],
-              ),
-              const Divider(height: 32),
-              const Text('Kinerja Keuangan Bulan Ini', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.lightBlueBg,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Pendapatan', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                          const SizedBox(height: 4),
-                          Text(currency.format(usaha.pendapatanBulanIni), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Pengeluaran', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                          const SizedBox(height: 4),
-                          Text(currency.format(usaha.pengeluaranBulanIni), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFFDC2626))),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.lightGreenBg,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Laba Bersih', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                          const SizedBox(height: 4),
-                          Text(currency.format(usaha.labaBersih), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppTheme.cardBorder),
-                ),
-                child: Column(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 550),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Pertumbuhan Penjualan', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-                        Text('+${usaha.pertumbuhanPersen}% YoY', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                      ],
-                    ),
-                    const Divider(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Sistem Kasir POS', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-                        Text(
-                          usaha.hasPos ? 'Aktif (Mesin Kasir Aktif)' : 'Non-Aktif (Gudang/Grosir)',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: usaha.hasPos ? AppTheme.accentGreen : AppTheme.textMuted,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            usaha.nama,
+                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          Text(
+                            '${usaha.jenisUsaha} • ${usaha.lokasi}',
+                            style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                          ),
+                        ],
+                      ),
                     ),
-                    const Divider(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Status Operasional', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-                        Row(
+                    const SizedBox(width: 8),
+                    _buildTag(usaha.kategoriPortofolio),
+                  ],
+                ),
+                const Divider(height: 28),
+                const Text('Kinerja Keuangan Bulan Ini', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cards = [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(color: AppTheme.lightBlueBg, borderRadius: BorderRadius.circular(10)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppTheme.accentGreen, shape: BoxShape.circle)),
-                            const SizedBox(width: 6),
-                            const Text('Beroperasi Normal', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
+                            const Text('Pendapatan', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(currency.format(usaha.pendapatanBulanIni), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                            ),
                           ],
                         ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(color: const Color(0xFFFEF2F2), borderRadius: BorderRadius.circular(10)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Pengeluaran', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(currency.format(usaha.pengeluaranBulanIni), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFFDC2626))),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(color: AppTheme.lightGreenBg, borderRadius: BorderRadius.circular(10)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Laba Bersih', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(currency.format(usaha.labaBersih), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ];
+                    if (constraints.maxWidth < 360) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          cards[0],
+                          const SizedBox(height: 8),
+                          cards[1],
+                          const SizedBox(height: 8),
+                          cards[2],
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: cards[0]),
+                        const SizedBox(width: 10),
+                        Expanded(child: cards[1]),
+                        const SizedBox(width: 10),
+                        Expanded(child: cards[2]),
                       ],
-                    ),
-                  ],
+                    );
+                  },
                 ),
-              ),
-              const SizedBox(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Tutup')),
-                  if (usaha.hasPos) ...[
-                    const SizedBox(width: 10),
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        context.read<PosProvider>().setActiveUnit(usaha.id, usaha.nama);
-                        AppNavigator.pushFullscreen(context, const PosScreen());
-                      },
-                      icon: const Icon(Icons.point_of_sale_rounded, size: 16),
-                      label: const Text('Buka Kasir POS'),
-                    ),
-                  ],
-                ],
-              ),
-            ],
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.cardBorder),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Flexible(child: Text('Pertumbuhan Penjualan', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary))),
+                          const SizedBox(width: 8),
+                          Text('+${usaha.pertumbuhanPersen}% YoY', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                        ],
+                      ),
+                      const Divider(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Sistem Kasir POS', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              usaha.hasPos ? 'Aktif (Mesin Kasir)' : 'Non-Aktif (Gudang)',
+                              textAlign: TextAlign.right,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: usaha.hasPos ? AppTheme.accentGreen : AppTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Status Operasional', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppTheme.accentGreen, shape: BoxShape.circle)),
+                                const SizedBox(width: 6),
+                                const Flexible(
+                                  child: Text('Beroperasi Normal', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Tutup')),
+                      if (usaha.hasPos)
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            context.read<PosProvider>().setActiveUnit(usaha.id, usaha.nama);
+                            AppNavigator.pushFullscreen(context, const PosScreen());
+                          },
+                          icon: const Icon(Icons.point_of_sale_rounded, size: 16),
+                          label: const Text('Buka Kasir POS'),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -697,19 +807,22 @@ class UsahaScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626)),
             SizedBox(width: 8),
-            Text('Konfirmasi Hapus Usaha', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            Expanded(
+              child: Text('Konfirmasi Hapus Usaha', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
           ],
         ),
         content: Text('Apakah Anda yakin ingin menonaktifkan dan menghapus "${usaha.nama}" dari sistem? Data transaksi historis tetap diarsipkan di Audit Log.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626), foregroundColor: Colors.white),
             onPressed: () async {
               final provider = context.read<UsahaProvider>();
               final success = await provider.hapusUsaha(usaha.id);
@@ -744,58 +857,54 @@ class UsahaScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dialogCtx, setDialogState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Tambah Unit Usaha Baru', style: TextStyle(fontWeight: FontWeight.bold)),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: namaCtrl,
-                  decoration: const InputDecoration(labelText: 'Nama Usaha', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: jenisCtrl,
-                  decoration: const InputDecoration(labelText: 'Jenis Usaha (misal: F&B, Jasa, Gudang)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: lokasiCtrl,
-                  decoration: const InputDecoration(labelText: 'Lokasi / Alamat', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 14),
-                // Toggle Pakai Kasir atau Tidak
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: AppTheme.lightBlueBg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppTheme.secondaryBlue.withAlpha(40)),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Gunakan Mesin Kasir (POS)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                          Text(
-                            usePos ? 'Cocok untuk Kafe, Toko Retail, dll' : 'Cocok untuk Gudang, Pabrik, Distribusi',
-                            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                          ),
-                        ],
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: namaCtrl,
+                      decoration: const InputDecoration(labelText: 'Nama Usaha', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: jenisCtrl,
+                      decoration: const InputDecoration(labelText: 'Jenis Usaha (misal: F&B, Jasa, Gudang)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: lokasiCtrl,
+                      decoration: const InputDecoration(labelText: 'Lokasi / Alamat', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 14),
+                    Material(
+                      color: AppTheme.lightBlueBg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: AppTheme.secondaryBlue.withAlpha(40)),
                       ),
-                      Switch(
+                      clipBehavior: Clip.antiAlias,
+                      child: SwitchListTile(
+                        dense: true,
                         value: usePos,
                         activeThumbColor: AppTheme.accentGreen,
                         onChanged: (val) => setDialogState(() => usePos = val),
+                        title: const Text('Gunakan Mesin Kasir (POS)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        subtitle: Text(
+                          usePos ? 'Cocok untuk Kafe, Toko Retail, dll' : 'Cocok untuk Gudang, Pabrik, Distribusi',
+                          style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                        ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
           actions: [
@@ -839,41 +948,6 @@ class UsahaScreen extends StatelessWidget {
       jenisCtrl.dispose();
       lokasiCtrl.dispose();
     });
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio', style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.storefront_rounded, color: AppTheme.primaryBlue),
-            title: const Text('Unit Usaha'),
-            onTap: () => Navigator.pop(context),
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildMobileBottomBar(BuildContext context) {

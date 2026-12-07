@@ -3390,3 +3390,236 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
 
     h.teardown().await;
 }
+
+#[tokio::test]
+async fn test_18_cross_branch_stock_transfer_request_and_mutasi() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_18_cross_branch_stock_transfer_request_and_mutasi").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+
+    let owner_id = h
+        .create_owner("Owner Lintas Cabang", "owner.cross@test.local")
+        .await;
+    let unit_a = h.create_unit(owner_id, "Gudang Pusat A").await;
+    let unit_b = h.create_unit(owner_id, "Cabang Toko B").await;
+
+    // Manajer A hanya punya akses ke Unit A; Manajer B hanya punya akses ke Unit B
+    let mgr_a_id = h
+        .create_employee(
+            owner_id,
+            "Manajer A",
+            "mgr.a@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[unit_a],
+        )
+        .await;
+    let mgr_b_id = h
+        .create_employee(
+            owner_id,
+            "Manajer B",
+            "mgr.b@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[unit_b],
+        )
+        .await;
+
+    let prod_id = h
+        .create_product_with_stock(
+            owner_id,
+            unit_a,
+            "KOP-1KG",
+            "Biji Kopi Arabika 1kg",
+            90_000,
+            135_000,
+            12,
+        )
+        .await;
+
+    let t_owner = h.token_for("owner.cross@test.local", owner_id, "owner", owner_id);
+    let t_mgr_a = h.token_for("mgr.a@test.local", mgr_a_id, "manager", owner_id);
+    let t_mgr_b = h.token_for("mgr.b@test.local", mgr_b_id, "manager", owner_id);
+
+    // 1. Manajer B dapat melihat direktori unit mitra (Unit A & Unit B) dan katalog stok Unit A
+    let units_resp = h
+        .client
+        .get(format!("{}/api/gudang/units", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(units_resp.status(), StatusCode::OK);
+    let units_json: Value = units_resp.json().await.unwrap();
+    assert_eq!(units_json["data"].as_array().unwrap().len(), 2);
+
+    let src_prods = h
+        .client
+        .get(format!("{}/api/gudang/unit-products?unit_id={unit_a}", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(src_prods.status(), StatusCode::OK);
+    let src_prods_json: Value = src_prods.json().await.unwrap();
+    assert_eq!(src_prods_json["data"][0]["stok_tersedia"].as_i64(), Some(12));
+
+    // 2. Manajer B (akses Unit B saja) mengajukan permintaan stok DARI Unit A KE Unit B
+    let create_req = h
+        .client
+        .post(format!("{}/api/gudang/transfer", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .json(&json!({
+            "unit_asal_id": unit_a,
+            "unit_tujuan_id": unit_b,
+            "produk_id": prod_id,
+            "jumlah": 5
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_req.status(), StatusCode::CREATED);
+    let tr_id = create_req.json::<Value>().await.unwrap()["data"]["id"]
+        .as_i64()
+        .unwrap();
+
+    // 3. Manajer B TIDAK boleh menyetujui sendiri transfer dari Unit A -> 403 Forbidden
+    let self_approve = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(self_approve.status(), StatusCode::FORBIDDEN);
+
+    // 4. Manajer A (Unit Asal) menyetujui -> reserved_qty = 5, lalu mengirim -> qty = 7, reserved = 0
+    let approve_a = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_mgr_a)
+        .json(&json!({ "status": "disetujui" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve_a.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(unit_a, prod_id).await, (12, 5));
+
+    let ship_a = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_mgr_a)
+        .json(&json!({ "status": "dikirim" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ship_a.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(unit_a, prod_id).await, (7, 0));
+
+    // 5. Manajer A TIDAK boleh mengonfirmasi penerimaan untuk Unit B -> 403 Forbidden
+    let wrong_receive = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_mgr_a)
+        .json(&json!({ "status": "diterima" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_receive.status(), StatusCode::FORBIDDEN);
+
+    // 6. Manajer B (Unit Tujuan) mengonfirmasi penerimaan -> stok Unit B menjadi 5
+    let receive_b = h
+        .client
+        .patch(format!("{}/api/gudang/transfer/{tr_id}/status", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .json(&json!({ "status": "diterima" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(receive_b.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(unit_a, prod_id).await, (7, 0));
+    assert_eq!(h.get_stock(unit_b, prod_id).await, (5, 0));
+
+    // 7. GET /api/produk (tanpa unit_id) untuk Owner menampilkan stok di KEDUA unit (tidak terpotong DISTINCT ON)
+    let all_prods = h
+        .client
+        .get(format!("{}/api/produk", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(all_prods.status(), StatusCode::OK);
+    let all_prods_json: Value = all_prods.json().await.unwrap();
+    let prod_rows = all_prods_json["data"].as_array().unwrap();
+    assert_eq!(prod_rows.len(), 2);
+
+    // 8. Mutasi Unit A mencatat KELUAR 5 dan Mutasi Unit B mencatat MASUK 5
+    let mut_a: Value = h
+        .client
+        .get(format!("{}/api/gudang/mutasi?unit_id={unit_a}", h.base_url))
+        .bearer_auth(&t_mgr_a)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mut_a["data"][0]["jenis"], "KELUAR");
+    assert_eq!(mut_a["data"][0]["jumlah"].as_i64(), Some(5));
+
+    let mut_b: Value = h
+        .client
+        .get(format!("{}/api/gudang/mutasi?unit_id={unit_b}", h.base_url))
+        .bearer_auth(&t_mgr_b)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mut_b["data"][0]["jenis"], "MASUK");
+    assert_eq!(mut_b["data"][0]["jumlah"].as_i64(), Some(5));
+
+    // 9. Transfer item bertipe jasa harus ditolak 400 Bad Request
+    let jasa_resp = h
+        .client
+        .post(format!("{}/api/produk", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_a,
+            "nama": "Jasa Kalibrasi Mesin",
+            "sku": "JSA-KAL-1",
+            "harga_beli": 0,
+            "harga_jual": 100000,
+            "stok": 0,
+            "min_stok": 0,
+            "tipe": "jasa"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jasa_resp.status(), StatusCode::CREATED);
+    let jasa_id = jasa_resp.json::<Value>().await.unwrap()["data"]["id"]
+        .as_i64()
+        .unwrap();
+    let tr_jasa = h
+        .client
+        .post(format!("{}/api/gudang/transfer", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_asal_id": unit_a,
+            "unit_tujuan_id": unit_b,
+            "produk_id": jasa_id,
+            "jumlah": 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tr_jasa.status(), StatusCode::BAD_REQUEST);
+
+    h.teardown().await;
+}

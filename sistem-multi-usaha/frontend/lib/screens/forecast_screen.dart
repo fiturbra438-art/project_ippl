@@ -5,6 +5,7 @@ import '../providers/forecast_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import 'dashboard_screen.dart';
 import 'usaha_screen.dart';
 import 'transaksi_screen.dart';
@@ -44,7 +45,7 @@ class _ForecastScreenState extends State<ForecastScreen> {
               ),
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'forecast') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'forecast'),
@@ -59,7 +60,7 @@ class _ForecastScreenState extends State<ForecastScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!isMobile) _buildDesktopHeader(),
-                    const SizedBox(height: 20),
+                    if (!isMobile) const SizedBox(height: 20),
                     _buildUnitSelector(context),
                     const SizedBox(height: 24),
                     _buildForecastCards(context, isMobile),
@@ -110,34 +111,40 @@ class _ForecastScreenState extends State<ForecastScreen> {
         children: [
           const Icon(Icons.storefront_rounded,
               color: AppTheme.primaryBlue, size: 20),
-          const SizedBox(width: 12),
-          const Text('Pilih Unit Usaha:',
+          const SizedBox(width: 10),
+          const Text('Unit:',
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           if (provider.units.isEmpty)
-            const Text(
-              'Belum ada unit usaha',
-              style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
+            const Expanded(
+              child: Text(
+                'Belum ada unit usaha',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
+              ),
             )
           else
-            DropdownButtonHideUnderline(
-              child: DropdownButton<int>(
-                value: provider.units.any(
-                  (unit) => unit.id == provider.selectedUnitId,
-                )
-                    ? provider.selectedUnitId
-                    : provider.units.first.id,
-                items: provider.units
-                    .map(
-                      (unit) => DropdownMenuItem(
-                        value: unit.id,
-                        child: Text(unit.nama),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (val) {
-                  if (val != null) provider.selectUnit(val);
-                },
+            Expanded(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<int>(
+                  isExpanded: true,
+                  value: provider.units.any(
+                    (unit) => unit.id == provider.selectedUnitId,
+                  )
+                      ? provider.selectedUnitId
+                      : provider.units.first.id,
+                  items: provider.units
+                      .map(
+                        (unit) => DropdownMenuItem(
+                          value: unit.id,
+                          child: Text(unit.nama, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) provider.selectUnit(val);
+                  },
+                ),
               ),
             ),
         ],
@@ -185,80 +192,114 @@ class _ForecastScreenState extends State<ForecastScreen> {
         else
           ...provider.currentForecast.map((point) {
             final isAktual = point.aktual > 0;
+            final periodeBadge = Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isAktual ? AppTheme.lightBlueBg : AppTheme.lightGreenBg,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                point.periode,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: isAktual ? AppTheme.primaryBlue : AppTheme.accentGreen,
+                  fontSize: 12,
+                ),
+              ),
+            );
+            final mainInfo = Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isAktual ? 'Realisasi Aktual' : 'Proyeksi Model AI',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isAktual
+                          ? AppTheme.textSecondary
+                          : AppTheme.accentGreen,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    currency.format(point.prediksi),
+                    style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.textPrimary),
+                  ),
+                ],
+              ),
+            );
+            final isCompactCard = ResponsiveLayout.isCompactPhone(context);
             return Container(
               margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: AppTheme.surfaceWhite,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: AppTheme.cardBorder),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor: isAktual
-                            ? AppTheme.lightBlueBg
-                            : AppTheme.lightGreenBg,
-                        child: Text(
-                          point.periode,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: isAktual
-                                ? AppTheme.primaryBlue
-                                : AppTheme.accentGreen,
-                            fontSize: 12,
-                          ),
+              child: isCompactCard
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            periodeBadge,
+                            const SizedBox(width: 12),
+                            mainInfo,
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 16),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
+                        if (!isAktual) ...[
+                          const Divider(height: 16),
                           Text(
-                            isAktual ? 'Realisasi Aktual' : 'Proyeksi Model AI',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: isAktual
-                                  ? AppTheme.textSecondary
-                                  : AppTheme.accentGreen,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            currency.format(point.prediksi),
+                            'Rentang 95%: ${currency.format(point.batasBawah)} - ${currency.format(point.batasAtas)}',
                             style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: AppTheme.textPrimary),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textSecondary),
                           ),
                         ],
-                      ),
-                    ],
-                  ),
-                  if (!isAktual)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                      ],
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Rentang Kepercayaan (95%)',
-                            style: TextStyle(
-                                fontSize: 11, color: AppTheme.textMuted)),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${currency.format(point.batasBawah)} - ${currency.format(point.batasAtas)}',
-                          style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.textSecondary),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              periodeBadge,
+                              const SizedBox(width: 14),
+                              mainInfo,
+                            ],
+                          ),
                         ),
+                        if (!isAktual) ...[
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const Text('Rentang Kepercayaan (95%)',
+                                    style: TextStyle(
+                                        fontSize: 11, color: AppTheme.textMuted)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${currency.format(point.batasBawah)} - ${currency.format(point.batasAtas)}',
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
-                ],
-              ),
             );
           }),
       ],
@@ -298,75 +339,6 @@ class _ForecastScreenState extends State<ForecastScreen> {
                 ),
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio',
-                    style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.storefront_rounded),
-            title: const Text('Unit Usaha'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const UsahaScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.receipt_long_rounded),
-            title: const Text('Transaksi'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const TransaksiScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.pie_chart_rounded),
-            title: const Text('Portofolio BCG'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const PortofolioScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.trending_up_rounded,
-                color: AppTheme.primaryBlue),
-            title: const Text('Forecasting'),
-            onTap: () => Navigator.pop(context),
           ),
         ],
       ),

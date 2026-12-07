@@ -16,11 +16,16 @@ import 'providers/ai_suite_provider.dart';
 import 'providers/notifikasi_provider.dart';
 
 import 'models/user_model.dart';
+import 'services/token_storage.dart';
 import 'screens/manager_dashboard_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/usaha_screen.dart';
 import 'screens/produk_screen.dart';
+import 'screens/transaksi_screen.dart';
 import 'screens/laporan_screen.dart';
+import 'screens/portofolio_screen.dart';
+import 'screens/forecast_screen.dart';
 import 'screens/chat_ai_screen.dart';
 import 'screens/pos_screen.dart';
 import 'screens/gudang_screen.dart';
@@ -103,15 +108,74 @@ class _AppEntryWrapper extends StatelessWidget {
     }
 
     final role = auth.currentUser?.role ?? UserRole.owner;
-    switch (role) {
-      case UserRole.manager:
-        return const ManagerDashboardScreen();
-      case UserRole.kasir:
+    final savedRoute = SessionRouteStorage.read();
+    return resolveInitialScreenForRole(role, savedRoute);
+  }
+}
+
+/// Menentukan layar awal setelah sesi dipulihkan berdasarkan peran & rute terakhir (jika berhak).
+Widget resolveInitialScreenForRole(UserRole role, String? savedRoute) {
+  switch (savedRoute) {
+    case 'usaha':
+      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor) {
+        return const UsahaScreen();
+      }
+      break;
+    case 'pos':
+      if (role == UserRole.owner || role == UserRole.kasir || role == UserRole.manager) {
         return const PosScreen();
-      case UserRole.adminGudang:
+      }
+      break;
+    case 'gudang':
+      if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager) {
         return const GudangScreen();
-      default:
-        return const DashboardScreen();
-    }
+      }
+      break;
+    case 'produk':
+      if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager) {
+        return const ProdukScreen();
+      }
+      break;
+    case 'permintaan_stok':
+      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang) {
+        return const PermintaanStokScreen();
+      }
+      break;
+    case 'transaksi':
+      if (role == UserRole.owner || role == UserRole.kasir || role == UserRole.manager) {
+        return const TransaksiScreen();
+      }
+      break;
+    case 'laporan':
+      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor) {
+        return const LaporanScreen();
+      }
+      break;
+    case 'ai_hub':
+      if (role == UserRole.owner) return const AiHubScreen();
+      break;
+    case 'portofolio':
+      if (role == UserRole.owner) return const PortofolioScreen();
+      break;
+    case 'forecast':
+      if (role == UserRole.owner) return const ForecastScreen();
+      break;
+    case 'chat_ai':
+      if (role == UserRole.owner) return const ChatAiScreen();
+      break;
+    case 'users':
+      if (role == UserRole.owner) return const UserManagementScreen();
+      break;
+  }
+
+  switch (role) {
+    case UserRole.manager:
+      return const ManagerDashboardScreen();
+    case UserRole.kasir:
+      return const PosScreen();
+    case UserRole.adminGudang:
+      return const GudangScreen();
+    default:
+      return const DashboardScreen();
   }
 }

@@ -342,6 +342,12 @@ pub fn build_app(
             "/api/gudang/transfer/:id/status",
             patch(gudang::update_status_transfer),
         )
+        .route("/api/gudang/units", get(gudang::list_transfer_units))
+        .route(
+            "/api/gudang/unit-products",
+            get(gudang::list_unit_transfer_products),
+        )
+        .route("/api/gudang/mutasi", get(gudang::list_mutasi_stok))
         // ==================== 6. MODUL DASHBOARD & LAPORAN ====================
         .route(
             "/api/dashboard/summary",

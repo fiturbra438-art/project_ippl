@@ -6,6 +6,7 @@ import '../providers/portofolio_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import 'dashboard_screen.dart';
 import 'usaha_screen.dart';
 import 'transaksi_screen.dart';
@@ -45,7 +46,7 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
               ),
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'portofolio') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'portofolio'),
@@ -60,7 +61,7 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!isMobile) _buildDesktopHeader(),
-                    const SizedBox(height: 24),
+                    if (!isMobile) const SizedBox(height: 24),
                     if (provider.isLoading)
                       const LinearProgressIndicator(minHeight: 2),
                     if (provider.lastError != null)
@@ -146,19 +147,18 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
       },
     ];
 
-    if (isMobile) {
-      return Column(
-        children: quadrants
-            .map((q) => Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: _buildQuadrantCard(q),
-                ))
-            .toList(),
-      );
-    }
-
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (isMobile || constraints.maxWidth < 720) {
+          return Column(
+            children: quadrants
+                .map((q) => Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: _buildQuadrantCard(q),
+                    ))
+                .toList(),
+          );
+        }
         final cardWidth = (constraints.maxWidth - 20) / 2;
         return Wrap(
           spacing: 20,
@@ -192,14 +192,19 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                q['title'] as String,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: q['color'] as Color,
+              Expanded(
+                child: Text(
+                  q['title'] as String,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: q['color'] as Color,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
@@ -245,9 +250,16 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(item.namaUsaha,
+                          Expanded(
+                            child: Text(
+                              item.namaUsaha,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 14)),
+                                  fontWeight: FontWeight.bold, fontSize: 14),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           Text(
                             currency.format(item.arusKas),
                             style: const TextStyle(
@@ -258,10 +270,11 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      Row(
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
                         children: [
                           _buildPill('Growth: +${item.growthRate}%'),
-                          const SizedBox(width: 6),
                           _buildPill('Market Share: ${item.marketShare}x'),
                         ],
                       ),
@@ -310,7 +323,7 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
         .join('\n');
 
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(ResponsiveLayout.isCompactPhone(context) ? 16 : 24),
       decoration: BoxDecoration(
         color: AppTheme.lightBlueBg,
         borderRadius: BorderRadius.circular(16),
@@ -348,66 +361,6 @@ class _PortofolioScreenState extends State<PortofolioScreen> {
                 ),
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio',
-                    style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.storefront_rounded),
-            title: const Text('Unit Usaha'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const UsahaScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.receipt_long_rounded),
-            title: const Text('Transaksi'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const TransaksiScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.pie_chart_rounded,
-                color: AppTheme.primaryBlue),
-            title: const Text('Portofolio BCG'),
-            onTap: () => Navigator.pop(context),
           ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/token_storage.dart';
 
 /// Helper navigasi khusus untuk halaman mandiri/fullscreen (seperti POS Kasir, Login, Notifikasi)
 /// Memberikan animasi halus (fade + subtle scale) yang elegan tanpa membuat layar berkedip.
@@ -45,9 +46,14 @@ class AppNavigator {
     );
   }
 
-  /// Navigasi kembali ke Dashboard utama (tanpa efek kedip)
+  /// Navigasi kembali ke layar sebelumnya jika ada di stack, atau reset ke Dashboard utama tanpa duplikasi stack.
   static void backToDashboard(BuildContext context, Widget dashboardScreen) {
-    Navigator.pushReplacement(
+    SessionRouteStorage.save('dashboard');
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    Navigator.pushAndRemoveUntil(
       context,
       PageRouteBuilder(
         pageBuilder: (context, animation, secondaryAnimation) => dashboardScreen,
@@ -60,6 +66,7 @@ class AppNavigator {
           );
         },
       ),
+      (_) => false,
     );
   }
 }

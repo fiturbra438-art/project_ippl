@@ -84,12 +84,12 @@ pub async fn list_produk(
         .await
     } else {
         sqlx::query_as::<_, ProdukRow>(
-            "SELECT DISTINCT ON (p.id) p.id, p.owner_id, COALESCE(i.unit_id, 1), p.nama, p.sku, p.harga_beli, p.harga_jual, COALESCE(i.qty, 0), COALESCE(i.min_stock, 5), p.kategori, p.satuan
+            "SELECT p.id, p.owner_id, COALESCE(i.unit_id, 1), p.nama, p.sku, p.harga_beli, p.harga_jual, COALESCE(i.qty, 0), COALESCE(i.min_stock, 5), p.kategori, p.satuan
              FROM products p
              LEFT JOIN inventories i ON p.id = i.product_id
               WHERE p.owner_id = $1
                 AND ($2 = 'owner' OR EXISTS (SELECT 1 FROM user_units uu WHERE uu.user_id = $3 AND uu.unit_id = i.unit_id))
-              ORDER BY p.id ASC, i.unit_id ASC"
+              ORDER BY i.unit_id ASC NULLS LAST, p.id ASC"
         )
         .bind(owner_id as i32)
         .bind(&claims.role)

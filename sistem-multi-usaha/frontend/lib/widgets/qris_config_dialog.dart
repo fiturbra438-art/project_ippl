@@ -409,6 +409,7 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       title: Row(
         children: [
@@ -431,14 +432,16 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
           ),
         ],
       ),
-      content: SizedBox(
-        width: 480,
-        child: _isLoading
-            ? const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            : SingleChildScrollView(
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: _isLoading
+              ? const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              : SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
@@ -641,6 +644,7 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 8,
                       children: [
                         ChoiceChip(
                           avatar: Icon(
@@ -709,36 +713,35 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              onPressed: _isLoggingInEmail ? null : _loginWithEmail,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppTheme.accentGreen,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
-                              ),
-                              icon: _isLoggingInEmail
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Icon(Icons.login_rounded, size: 16),
-                              label: Text(
-                                _isLoggingInEmail
-                                    ? 'Menghubungkan GoBiz...'
-                                    : 'Login & Hubungkan GoBiz',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
+                          ElevatedButton.icon(
+                            onPressed: _isLoggingInEmail ? null : _loginWithEmail,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.accentGreen,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            ),
+                            icon: _isLoggingInEmail
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.login_rounded, size: 16),
+                            label: Text(
+                              _isLoggingInEmail
+                                  ? 'Menghubungkan GoBiz...'
+                                  : 'Login & Hubungkan GoBiz',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
                           ),
-                          if (_config?.isConnected == true) ...[
-                            const SizedBox(width: 8),
+                          if (_config?.isConnected == true)
                             OutlinedButton.icon(
                               onPressed: _isDisconnecting ? null : _disconnect,
                               style: OutlinedButton.styleFrom(
@@ -748,7 +751,6 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                               icon: const Icon(Icons.link_off_rounded, size: 16),
                               label: const Text('Putuskan'),
                             ),
-                          ],
                         ],
                       ),
                     ] else ...[
@@ -763,7 +765,7 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                       Row(
                         children: [
                           Expanded(
-                            flex: 2,
+                            flex: 3,
                             child: TextField(
                               controller: _phoneCtrl,
                               keyboardType: TextInputType.phone,
@@ -775,10 +777,12 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
+                            flex: 2,
                             child: DropdownButtonFormField<int>(
-                              value: const [5, 6, 8, 10, 15].contains(_pollIntervalSecs)
+                              isExpanded: true,
+                              initialValue: const [5, 6, 8, 10, 15].contains(_pollIntervalSecs)
                                   ? _pollIntervalSecs
                                   : 6,
                               decoration: InputDecoration(
@@ -787,11 +791,11 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                                 isDense: true,
                               ),
                               items: const [
-                                DropdownMenuItem(value: 5, child: Text('5 dtk')),
-                                DropdownMenuItem(value: 6, child: Text('6 dtk')),
-                                DropdownMenuItem(value: 8, child: Text('8 dtk')),
-                                DropdownMenuItem(value: 10, child: Text('10 dtk')),
-                                DropdownMenuItem(value: 15, child: Text('15 dtk')),
+                                DropdownMenuItem(value: 5, child: Text('5 dtk', overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem(value: 6, child: Text('6 dtk', overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem(value: 8, child: Text('8 dtk', overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem(value: 10, child: Text('10 dtk', overflow: TextOverflow.ellipsis)),
+                                DropdownMenuItem(value: 15, child: Text('15 dtk', overflow: TextOverflow.ellipsis)),
                               ],
                               onChanged: (v) {
                                 if (v != null) setState(() => _pollIntervalSecs = v);
@@ -801,30 +805,29 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              onPressed: (_isRequestingOtp || _otpCooldown > 0) ? null : _requestOtp,
-                              icon: _isRequestingOtp
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Icon(Icons.sms_rounded, size: 16),
-                              label: Text(
-                                _otpCooldown > 0
-                                    ? 'Kirim Ulang (${_otpCooldown}s)'
-                                    : 'Kirim OTP',
-                              ),
+                          ElevatedButton.icon(
+                            onPressed: (_isRequestingOtp || _otpCooldown > 0) ? null : _requestOtp,
+                            icon: _isRequestingOtp
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.sms_rounded, size: 16),
+                            label: Text(
+                              _otpCooldown > 0
+                                  ? 'Kirim Ulang (${_otpCooldown}s)'
+                                  : 'Kirim OTP',
                             ),
                           ),
-                          if (_config?.isConnected == true) ...[
-                            const SizedBox(width: 8),
+                          if (_config?.isConnected == true)
                             OutlinedButton.icon(
                               onPressed: _isDisconnecting ? null : _disconnect,
                               style: OutlinedButton.styleFrom(
@@ -834,7 +837,6 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                               icon: const Icon(Icons.link_off_rounded, size: 16),
                               label: const Text('Putuskan'),
                             ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -877,6 +879,7 @@ class _QrisConfigDialogState extends State<QrisConfigDialog> {
                   ],
                 ),
               ),
+        ),
       ),
       actions: [
         TextButton(

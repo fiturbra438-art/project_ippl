@@ -7,6 +7,7 @@ import '../providers/usaha_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import 'dashboard_screen.dart';
 import 'transaksi_screen.dart';
 import 'portofolio_screen.dart';
@@ -53,7 +54,7 @@ class _ProdukScreenState extends State<ProdukScreen> {
               ],
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'produk') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'produk'),
@@ -92,14 +93,17 @@ class _ProdukScreenState extends State<ProdukScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Manajemen Produk & Inventaris', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.textPrimary)),
-            SizedBox(height: 4),
-            Text('Kontrol stok, batas minimum suplai, dan margin per unit usaha.', style: TextStyle(fontSize: 14, color: AppTheme.textSecondary)),
-          ],
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Manajemen Produk & Inventaris', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.textPrimary)),
+              SizedBox(height: 4),
+              Text('Kontrol stok, batas minimum suplai, dan margin per unit usaha.', style: TextStyle(fontSize: 14, color: AppTheme.textSecondary)),
+            ],
+          ),
         ),
+        const SizedBox(width: 12),
         ElevatedButton.icon(
           onPressed: () => _showTambahProdukDialog(context),
           icon: const Icon(Icons.add_rounded, size: 20),
@@ -112,47 +116,61 @@ class _ProdukScreenState extends State<ProdukScreen> {
   Widget _buildFilterBar(BuildContext context) {
     final provider = context.watch<ProdukProvider>();
     final units = context.watch<UsahaProvider>().daftarUsaha;
+    final isCompact = ResponsiveLayout.isCompactPhone(context);
+
+    final searchField = TextField(
+      controller: _searchCtrl,
+      onChanged: provider.setSearchQuery,
+      decoration: InputDecoration(
+        hintText: 'Cari SKU atau nama produk...',
+        prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary),
+        filled: true,
+        fillColor: AppTheme.surfaceWhite,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppTheme.cardBorder)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppTheme.primaryBlue, width: 1.5)),
+      ),
+    );
+
+    final unitDropdown = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.cardBorder)),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int>(
+          isExpanded: true,
+          value: (provider.selectedUnitFilter == 0 ||
+                  units.any((unit) => unit.id == provider.selectedUnitFilter))
+              ? provider.selectedUnitFilter
+              : 0,
+          items: [
+            const DropdownMenuItem(value: 0, child: Text('Semua Unit Usaha', overflow: TextOverflow.ellipsis)),
+            ...units.map((unit) => DropdownMenuItem(
+                  value: unit.id,
+                  child: Text(unit.nama, overflow: TextOverflow.ellipsis),
+                )),
+          ],
+          onChanged: (val) {
+            if (val != null) provider.setUnitFilter(val);
+          },
+        ),
+      ),
+    );
+
+    if (isCompact) {
+      return Column(
+        children: [
+          searchField,
+          const SizedBox(height: 10),
+          SizedBox(width: double.infinity, child: unitDropdown),
+        ],
+      );
+    }
 
     return Row(
       children: [
-        Expanded(
-          child: TextField(
-            controller: _searchCtrl,
-            onChanged: provider.setSearchQuery,
-            decoration: InputDecoration(
-              hintText: 'Cari SKU atau nama produk...',
-              prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary),
-              filled: true,
-              fillColor: AppTheme.surfaceWhite,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppTheme.cardBorder)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppTheme.primaryBlue, width: 1.5)),
-            ),
-          ),
-        ),
+        Expanded(child: searchField),
         const SizedBox(width: 12),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.cardBorder)),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<int>(
-              value: (provider.selectedUnitFilter == 0 ||
-                      units.any((unit) => unit.id == provider.selectedUnitFilter))
-                  ? provider.selectedUnitFilter
-                  : 0,
-              items: [
-                const DropdownMenuItem(value: 0, child: Text('Semua Unit Usaha')),
-                ...units.map((unit) => DropdownMenuItem(
-                      value: unit.id,
-                      child: Text(unit.nama, overflow: TextOverflow.ellipsis),
-                    )),
-              ],
-              onChanged: (val) {
-                if (val != null) provider.setUnitFilter(val);
-              },
-            ),
-          ),
-        ),
+        SizedBox(width: 230, child: unitDropdown),
       ],
     );
   }
@@ -194,8 +212,9 @@ class _ProdukScreenState extends State<ProdukScreen> {
       );
     }
 
-    if (isMobile) {
+    if (isMobile || !ResponsiveLayout.isDesktop(context)) {
       return ListView.separated(
+        padding: EdgeInsets.only(bottom: isMobile ? 80 : 12),
         itemCount: provider.daftarProduk.length,
         separatorBuilder: (_, __) => const SizedBox(height: 12),
         itemBuilder: (context, index) => _buildCardMobile(context, provider.daftarProduk[index], currency),
@@ -262,27 +281,32 @@ class _ProdukScreenState extends State<ProdukScreen> {
                   ),
                   Expanded(
                     flex: 2,
-                    child: Row(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
-                            color: p.isStokKritis ? const Color(0xFFFEF2F2) : AppTheme.lightGreenBg,
+                            color: p.isJasa
+                                ? const Color(0xFFE0E7FF)
+                                : (p.isStokKritis ? const Color(0xFFFEF2F2) : AppTheme.lightGreenBg),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            'Stok: ${p.stok}',
+                            p.isJasa ? 'Jasa' : 'Stok: ${p.stok}',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 12,
-                              color: p.isStokKritis ? const Color(0xFFDC2626) : AppTheme.accentGreen,
+                              color: p.isJasa
+                                  ? const Color(0xFF4338CA)
+                                  : (p.isStokKritis ? const Color(0xFFDC2626) : AppTheme.accentGreen),
                             ),
                           ),
                         ),
-                        if (p.isStokKritis) ...[
-                          const SizedBox(width: 8),
+                        if (p.isStokKritis)
                           const Text('Kritis!', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                        ],
                       ],
                     ),
                   ),
@@ -390,32 +414,38 @@ class _ProdukScreenState extends State<ProdukScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Tambah Produk Inventaris', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: SizedBox(
-          width: 400,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: namaCtrl, decoration: const InputDecoration(labelText: 'Nama Produk', border: OutlineInputBorder())),
-              const SizedBox(height: 10),
-              TextField(controller: skuCtrl, decoration: const InputDecoration(labelText: 'Kode SKU', border: OutlineInputBorder())),
-              const SizedBox(height: 10),
-              Row(
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(child: TextField(controller: beliCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Harga Beli (Rp)', border: OutlineInputBorder()))),
-                  const SizedBox(width: 8),
-                  Expanded(child: TextField(controller: jualCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Harga Jual (Rp)', border: OutlineInputBorder()))),
+                  TextField(controller: namaCtrl, decoration: const InputDecoration(labelText: 'Nama Produk', border: OutlineInputBorder())),
+                  const SizedBox(height: 10),
+                  TextField(controller: skuCtrl, decoration: const InputDecoration(labelText: 'Kode SKU', border: OutlineInputBorder())),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: beliCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Harga Beli (Rp)', border: OutlineInputBorder()))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: jualCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Harga Jual (Rp)', border: OutlineInputBorder()))),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(controller: stokCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Jumlah Stok Awal', border: OutlineInputBorder())),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Unit usaha: ${unit.nama}'),
+                  ),
                 ],
               ),
-              const SizedBox(height: 10),
-              TextField(controller: stokCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Jumlah Stok Awal', border: OutlineInputBorder())),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('Unit usaha: ${unit.nama}'),
-              ),
-            ],
+            ),
           ),
         ),
         actions: [
@@ -479,49 +509,6 @@ class _ProdukScreenState extends State<ProdukScreen> {
               ? 'Stok berhasil diperbarui.'
               : (provider.lastError ?? 'Gagal memperbarui stok.'),
         ),
-      ),
-    );
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio', style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.inventory_2_rounded, color: AppTheme.primaryBlue),
-            title: const Text('Inventaris & Produk'),
-            onTap: () => Navigator.pop(context),
-          ),
-          ListTile(
-            leading: const Icon(Icons.receipt_long_rounded),
-            title: const Text('Transaksi'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const TransaksiScreen()));
-            },
-          ),
-        ],
       ),
     );
   }

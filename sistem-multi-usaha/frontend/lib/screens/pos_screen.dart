@@ -78,6 +78,135 @@ class _PosScreenState extends State<PosScreen> {
     final pos = context.watch<PosProvider>();
     final auth = context.watch<AuthProvider>();
     final isKasir = auth.currentUser?.role == UserRole.kasir;
+    final isWidePosHeader = MediaQuery.sizeOf(context).width >= 1180;
+
+    Widget buildUnitDropdown() {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        decoration: BoxDecoration(
+          color: AppTheme.lightBlueBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppTheme.secondaryBlue.withAlpha(50)),
+        ),
+        child: Builder(
+          builder: (context) {
+            final usahaProv = context.watch<UsahaProvider>();
+            final currentUser = auth.currentUser;
+            final isOwnerOrAuditor =
+                currentUser?.role == UserRole.owner ||
+                currentUser?.role == UserRole.auditor;
+            final unitAkses = currentUser?.unitAksesIds ?? const <int>[];
+            final posUnits = usahaProv
+                .getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor)
+                .where((u) => u.hasPos)
+                .toList();
+            final safeValue = posUnits.any((u) => u.id == pos.activeUnitId)
+                ? pos.activeUnitId
+                : null;
+
+            return DropdownButtonHideUnderline(
+              child: DropdownButton<int>(
+                value: safeValue,
+                isExpanded: true,
+                isDense: true,
+                hint: const Text(
+                  'Pilih Unit POS',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: AppTheme.primaryBlue,
+                  ),
+                ),
+                items: posUnits.map((u) {
+                  return DropdownMenuItem<int>(
+                    value: u.id,
+                    child: Text(
+                      '📍 ${u.nama}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primaryBlue,
+                      ),
+                    ),
+                  );
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    final selected = posUnits.firstWhere((u) => u.id == val);
+                    pos.setActiveUnit(val, selected.nama);
+                    pos.initShiftStatus(val);
+                    pos.loadActiveOrders(val);
+                    context
+                        .read<ProdukProvider>()
+                        .fetchProdukFromApi(unitId: val);
+                  }
+                },
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    Widget buildModeDropdown() {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        decoration: BoxDecoration(
+          color: AppTheme.lightBlueBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppTheme.secondaryBlue.withAlpha(80)),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<ModeOperasiKasir>(
+            value: pos.modeOperasi,
+            isExpanded: true,
+            isDense: true,
+            icon: const Icon(Icons.tune_rounded, size: 16, color: AppTheme.primaryBlue),
+            items: const [
+              DropdownMenuItem(
+                value: ModeOperasiKasir.fleksibel,
+                child: Text('⚙️ Fleksibel (Semua)', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+              ),
+              DropdownMenuItem(
+                value: ModeOperasiKasir.retail,
+                child: Text('🏪 Toko / Retail', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+              ),
+              DropdownMenuItem(
+                value: ModeOperasiKasir.rental,
+                child: Text('⏱️ Rental / Sewa', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+              ),
+              DropdownMenuItem(
+                value: ModeOperasiKasir.jasa,
+                child: Text('🛠️ Jasa / Servis', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+              ),
+            ],
+            onChanged: (val) {
+              if (val != null) {
+                pos.setModeOperasi(val);
+              }
+            },
+          ),
+        ),
+      );
+    }
+
+    void openQuickQris() {
+      showDialog<void>(
+        context: context,
+        builder: (_) => QrisQuickChargeDialog(
+          unitId: pos.activeUnitId,
+          unitName: pos.activeUnitNama.isNotEmpty
+              ? pos.activeUnitNama
+              : 'Kasir POS',
+          onPaymentSuccess: () {
+            pos.initShiftStatus(pos.activeUnitId);
+            pos.loadActiveOrders(pos.activeUnitId);
+          },
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -100,213 +229,203 @@ class _PosScreenState extends State<PosScreen> {
                   }
                 },
               ),
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(
-                isKasir ? 'Kasir POS' : 'Mesin Kasir (POS)',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Flexible(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppTheme.lightBlueBg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppTheme.secondaryBlue.withAlpha(50)),
-                ),
-                child: Builder(
-                  builder: (context) {
-                    final usahaProv = context.watch<UsahaProvider>();
-                    final currentUser = auth.currentUser;
-                    final isOwnerOrAuditor =
-                        currentUser?.role == UserRole.owner ||
-                        currentUser?.role == UserRole.auditor;
-                    final unitAkses = currentUser?.unitAksesIds ?? const <int>[];
-                    final posUnits = usahaProv
-                        .getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor)
-                        .where((u) => u.hasPos)
-                        .toList();
-                    final safeValue = posUnits.any((u) => u.id == pos.activeUnitId)
-                        ? pos.activeUnitId
-                        : null;
-
-                    return DropdownButtonHideUnderline(
-                      child: DropdownButton<int>(
-                        value: safeValue,
-                        isExpanded: true,
-                        hint: const Text(
-                          'Pilih Unit POS',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.primaryBlue,
-                          ),
-                        ),
-                        items: posUnits.map((u) {
-                          return DropdownMenuItem<int>(
-                            value: u.id,
-                            child: Text(
-                              '📍 ${u.nama}',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: AppTheme.primaryBlue,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) {
-                            final selected = posUnits.firstWhere((u) => u.id == val);
-                            pos.setActiveUnit(val, selected.nama);
-                            pos.initShiftStatus(val);
-                            pos.loadActiveOrders(val);
-                            context
-                                .read<ProdukProvider>()
-                                .fetchProdukFromApi(unitId: val);
-                          }
-                        },
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          // Pilihan Mode Operasional Kasir (Retail Toko, Rental/Sewa, Jasa/Layanan, Fleksibel)
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: AppTheme.lightBlueBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppTheme.secondaryBlue.withAlpha(80)),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<ModeOperasiKasir>(
-                value: pos.modeOperasi,
-                icon: const Icon(Icons.tune_rounded, size: 16, color: AppTheme.primaryBlue),
-                items: const [
-                  DropdownMenuItem(
-                    value: ModeOperasiKasir.fleksibel,
-                    child: Text('⚙️ Mode Fleksibel (Semua)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+        title: isWidePosHeader
+            ? Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      isKasir ? 'Kasir POS' : 'Mesin Kasir (POS)',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
+                    ),
                   ),
-                  DropdownMenuItem(
-                    value: ModeOperasiKasir.retail,
-                    child: Text('🏪 Toko / Minimart (Retail)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                  ),
-                  DropdownMenuItem(
-                    value: ModeOperasiKasir.rental,
-                    child: Text('⏱️ Rental / Sewa Barang', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                  ),
-                  DropdownMenuItem(
-                    value: ModeOperasiKasir.jasa,
-                    child: Text('🛠️ Jasa / Layanan & Servis', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 190, child: buildUnitDropdown()),
                 ],
-                onChanged: (val) {
-                  if (val != null) {
-                    pos.setModeOperasi(val);
-                  }
-                },
+              )
+            : Text(
+                isKasir ? 'Kasir POS' : 'Mesin Kasir (POS)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 17),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Tombol Cepat Tagih via QRIS (Nominal Bebas)
-          if (pos.activeUnitId > 0)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Tooltip(
-                message: 'Buat Tagihan QRIS dengan Nominal Bebas',
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    showDialog<void>(
-                      context: context,
-                      builder: (_) => QrisQuickChargeDialog(
-                        unitId: pos.activeUnitId,
-                        unitName: pos.activeUnitNama.isNotEmpty
-                            ? pos.activeUnitNama
-                            : 'Kasir POS',
-                        onPaymentSuccess: () {
-                          pos.initShiftStatus(pos.activeUnitId);
-                          pos.loadActiveOrders(pos.activeUnitId);
-                        },
+        actions: isWidePosHeader
+            ? [
+                Center(child: SizedBox(width: 185, child: buildModeDropdown())),
+                const SizedBox(width: 8),
+                if (pos.activeUnitId > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Tooltip(
+                      message: 'Buat Tagihan QRIS dengan Nominal Bebas',
+                      child: OutlinedButton.icon(
+                        onPressed: openQuickQris,
+                        icon: const Icon(Icons.qr_code_2_rounded, size: 16, color: AppTheme.accentGreen),
+                        label: const Text(
+                          'Tagih QRIS',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.accentGreen),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppTheme.accentGreen),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
                       ),
-                    );
-                  },
-                  icon: const Icon(Icons.qr_code_2_rounded, size: 16, color: AppTheme.accentGreen),
-                  label: const Text(
-                    'Tagih QRIS',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.accentGreen),
+                    ),
                   ),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppTheme.accentGreen),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                Tooltip(
+                  message: 'Pantau Barang Sedang Disewa & Jasa Bertugas',
+                  child: ElevatedButton.icon(
+                    onPressed: () => _showPelacakRentalDanJasaModal(context),
+                    icon: const Icon(Icons.assignment_turned_in_rounded, size: 16),
+                    label: Text(
+                      pos.activeOrders.isNotEmpty
+                          ? 'Sewa/Jasa (${pos.activeOrders.length})'
+                          : 'Sewa/Jasa',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: pos.activeOrders.any((o) => o['status'] == 'overdue')
+                          ? const Color(0xFFDC2626)
+                          : const Color(0xFF4F46E5),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
                   ),
                 ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: 'Tambah Item (Barang / Jasa / Rental)',
+                  icon: const Icon(Icons.add_shopping_cart_rounded, color: AppTheme.accentGreen),
+                  onPressed: () => _showTambahBarangDialog(context),
+                ),
+                IconButton(
+                  tooltip: 'Ringkasan / Dashboard Shift',
+                  icon: const Icon(Icons.pie_chart_outline_rounded, color: AppTheme.primaryBlue),
+                  onPressed: () => _showKasirDashboardModal(context),
+                ),
+                ElevatedButton.icon(
+                  onPressed: () => _showTutupShiftDialog(context),
+                  icon: const Icon(Icons.lock_clock_rounded, size: 16),
+                  label: const Text('Tutup Shift'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: 'Keluar / Logout Kasir',
+                  icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444)),
+                  onPressed: () => _showLogoutConfirmation(context),
+                ),
+                const SizedBox(width: 8),
+              ]
+            : [
+                if (pos.activeUnitId > 0)
+                  IconButton(
+                    tooltip: 'Tagih via QRIS',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.qr_code_2_rounded, color: AppTheme.accentGreen),
+                    onPressed: openQuickQris,
+                  ),
+                IconButton(
+                  tooltip: 'Status Sewa & Jasa',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _showPelacakRentalDanJasaModal(context),
+                  icon: Badge(
+                    isLabelVisible: pos.activeOrders.isNotEmpty,
+                    backgroundColor: pos.activeOrders.any((o) => o['status'] == 'overdue')
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFF4F46E5),
+                    label: Text('${pos.activeOrders.length}'),
+                    child: const Icon(Icons.assignment_turned_in_rounded, color: Color(0xFF4F46E5)),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Keluar / Logout',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.logout_rounded, color: Color(0xFFDC2626)),
+                  onPressed: () => _showLogoutConfirmation(context),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Menu Kasir Lainnya',
+                  icon: const Icon(Icons.more_vert_rounded, color: AppTheme.textPrimary),
+                  onSelected: (value) {
+                    if (value == 'tambah') {
+                      _showTambahBarangDialog(context);
+                    } else if (value == 'shift') {
+                      _showKasirDashboardModal(context);
+                    } else if (value == 'tutup') {
+                      _showTutupShiftDialog(context);
+                    } else if (value == 'logout') {
+                      _showLogoutConfirmation(context);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'tambah',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.add_shopping_cart_rounded, color: AppTheme.accentGreen),
+                        title: Text('Tambah Item'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'shift',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.pie_chart_outline_rounded, color: AppTheme.primaryBlue),
+                        title: Text('Ringkasan Shift'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'tutup',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.lock_clock_rounded, color: Color(0xFFDC2626)),
+                        title: Text('Tutup Shift'),
+                      ),
+                    ),
+                    PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: 'logout',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.logout_rounded, color: Color(0xFFDC2626)),
+                        title: Text('Keluar / Logout', style: TextStyle(color: Color(0xFFDC2626))),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+      ),
+      body: Column(
+        children: [
+          if (!isWidePosHeader)
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              decoration: const BoxDecoration(
+                color: AppTheme.surfaceWhite,
+                border: Border(bottom: BorderSide(color: AppTheme.cardBorder)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: buildUnitDropdown()),
+                  const SizedBox(width: 8),
+                  Expanded(child: buildModeDropdown()),
+                ],
               ),
             ),
-          // Tombol Monitoring Pelacak Rental Aktif & Status Jasa
-          Tooltip(
-            message: 'Pantau Barang Sedang Disewa & Jasa Bertugas',
-            child: ElevatedButton.icon(
-              onPressed: () => _showPelacakRentalDanJasaModal(context),
-              icon: const Icon(Icons.assignment_turned_in_rounded, size: 16),
-              label: Text(
-                pos.activeOrders.isNotEmpty
-                    ? 'Status Sewa/Jasa (${pos.activeOrders.length})'
-                    : 'Status Sewa/Jasa',
-                style: const TextStyle(fontSize: 12),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: pos.activeOrders.any((o) => o['status'] == 'overdue')
-                    ? const Color(0xFFDC2626)
-                    : const Color(0xFF4F46E5),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-            ),
+          Expanded(
+            child: isMobile ? _buildMobileView(context) : _buildDesktopView(context),
           ),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: 'Tambah Item (Barang / Jasa / Rental)',
-            icon: const Icon(Icons.add_shopping_cart_rounded, color: AppTheme.accentGreen),
-            onPressed: () => _showTambahBarangDialog(context),
-          ),
-          IconButton(
-            tooltip: 'Ringkasan / Dashboard Shift',
-            icon: const Icon(Icons.pie_chart_outline_rounded, color: AppTheme.primaryBlue),
-            onPressed: () => _showKasirDashboardModal(context),
-          ),
-
-          ElevatedButton.icon(
-            onPressed: () => _showTutupShiftDialog(context),
-            icon: const Icon(Icons.lock_clock_rounded, size: 16),
-            label: const Text('Tutup Shift'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFDC2626),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: 'Keluar / Logout Kasir',
-            icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444)),
-            onPressed: () => _showLogoutConfirmation(context),
-          ),
-          const SizedBox(width: 12),
         ],
       ),
-      body: isMobile ? _buildMobileView(context) : _buildDesktopView(context),
     );
   }
 
@@ -349,39 +468,65 @@ class _PosScreenState extends State<PosScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
           child: _buildSearchBar(),
         ),
         Expanded(child: _buildProductCatalog()),
-        if (pos.keranjang.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: const BoxDecoration(
-              color: AppTheme.surfaceWhite,
-              border: Border(top: BorderSide(color: AppTheme.cardBorder)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${pos.keranjang.length} Produk Dipilih', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                    Text(currency.format(pos.grandTotal), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                  ],
-                ),
-                ElevatedButton(
-                  onPressed: () => _showMobileCartBottomSheet(context),
-                  child: const Text('Lihat Keranjang & Bayar'),
-                ),
-              ],
+        Container(
+          decoration: const BoxDecoration(
+            color: AppTheme.surfaceWhite,
+            border: Border(top: BorderSide(color: AppTheme.cardBorder)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          pos.keranjang.isEmpty
+                              ? 'Keranjang kosong'
+                              : '${pos.keranjang.length} item dipilih',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            currency.format(pos.grandTotal),
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton.icon(
+                    onPressed: () => _showMobileCartBottomSheet(context),
+                    icon: const Icon(Icons.shopping_cart_checkout_rounded, size: 18),
+                    label: Text(pos.keranjang.isEmpty ? 'Keranjang' : 'Bayar (${pos.keranjang.length})'),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
+        ),
       ],
     );
   }
 
   Widget _buildSearchBar() {
+    final isCompact = ResponsiveLayout.isCompactPhone(context);
     return Row(
       children: [
         Expanded(
@@ -389,21 +534,20 @@ class _PosScreenState extends State<PosScreen> {
             controller: _searchCtrl,
             onChanged: (val) => context.read<ProdukProvider>().setSearchQuery(val),
             decoration: InputDecoration(
-              hintText: 'Cari nama produk atau ketik SKU...',
+              hintText: isCompact ? 'Cari produk / SKU...' : 'Cari nama produk atau ketik SKU...',
               prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary),
               filled: true,
               fillColor: AppTheme.surfaceWhite,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppTheme.cardBorder)),
             ),
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
         IconButton.filledTonal(
           tooltip: 'Simulasi Scan Barcode Scanner',
           icon: const Icon(Icons.qr_code_scanner_rounded, color: AppTheme.primaryBlue),
           onPressed: () {
-            // Simulasi scan barcode otomatis tambah produk pertama
             final produkList = context.read<ProdukProvider>().daftarProduk;
             if (produkList.isNotEmpty) {
               context.read<PosProvider>().tambahKeKeranjang(produkList.first);
@@ -413,18 +557,29 @@ class _PosScreenState extends State<PosScreen> {
             }
           },
         ),
-        const SizedBox(width: 10),
-        ElevatedButton.icon(
-          onPressed: () => _showTambahBarangDialog(context),
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: const Text('Tambah Item', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.primaryBlue,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
+        const SizedBox(width: 8),
+        isCompact
+            ? IconButton.filled(
+                tooltip: 'Tambah Item (Barang / Jasa / Rental)',
+                style: IconButton.styleFrom(
+                  backgroundColor: AppTheme.primaryBlue,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                icon: const Icon(Icons.add_rounded),
+                onPressed: () => _showTambahBarangDialog(context),
+              )
+            : ElevatedButton.icon(
+                onPressed: () => _showTambahBarangDialog(context),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Tambah Item', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primaryBlue,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
       ],
     );
   }
@@ -483,12 +638,14 @@ class _PosScreenState extends State<PosScreen> {
       );
     }
 
+    final isMobileCatalog = ResponsiveLayout.isMobile(context);
     return GridView.builder(
+      padding: EdgeInsets.symmetric(horizontal: isMobileCatalog ? 12 : 0, vertical: 4),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 220,
-        mainAxisExtent: 175,
-        crossAxisSpacing: 14,
-        mainAxisSpacing: 14,
+        mainAxisExtent: 186,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
       ),
       itemCount: produkList.length,
       itemBuilder: (context, index) {
@@ -564,12 +721,16 @@ class _PosScreenState extends State<PosScreen> {
                         ),
                       )
                     else
-                      Text(
-                        isRental ? 'Unit: ${item.stok}' : 'Stok: ${item.stok}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: item.isStokKritis ? const Color(0xFFDC2626) : AppTheme.textSecondary,
-                          fontWeight: FontWeight.bold,
+                      Flexible(
+                        child: Text(
+                          isRental ? 'Unit: ${item.stok}' : 'Stok: ${item.stok}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: item.isStokKritis ? const Color(0xFFDC2626) : AppTheme.textSecondary,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                   ],
@@ -579,13 +740,15 @@ class _PosScreenState extends State<PosScreen> {
                   children: [
                     Text(item.nama, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 2),
-                    Text(item.sku, style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                    Text(item.sku, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
                   ],
                 ),
                 Text(
                   isRental
                       ? '${currency.format(item.hargaJual)} / ${item.satuan}'
                       : currency.format(item.hargaJual),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: badgeFg),
                 ),
               ],
@@ -607,17 +770,22 @@ class _PosScreenState extends State<PosScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Pesanan Pelanggan', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  Text(
-                    'Mode: ${pos.modeOperasi.name.toUpperCase()}',
-                    style: const TextStyle(fontSize: 11, color: AppTheme.primaryBlue, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Pesanan Pelanggan', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Text(
+                      'Mode: ${pos.modeOperasi.name.toUpperCase()}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: AppTheme.primaryBlue, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
               ),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
                     tooltip: 'Atur Pelanggan / Catatan',
@@ -731,20 +899,39 @@ class _PosScreenState extends State<PosScreen> {
                                 ),
                               ),
                               Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    padding: EdgeInsets.zero,
                                     icon: const Icon(Icons.remove_circle_outline, size: 18, color: AppTheme.textSecondary),
                                     onPressed: () => pos.ubahKuantitasById(c.id, -1),
                                   ),
-                                  Text('${c.kuantitas}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                                    child: Text('${c.kuantitas}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                  ),
                                   IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    padding: EdgeInsets.zero,
                                     icon: const Icon(Icons.add_circle_outline, size: 18, color: AppTheme.primaryBlue),
                                     onPressed: () => pos.ubahKuantitasById(c.id, 1),
                                   ),
                                 ],
                               ),
-                              const SizedBox(width: 8),
-                              Text(currency.format(c.subtotal), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 92),
+                                child: Text(
+                                  currency.format(c.subtotal),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -754,22 +941,25 @@ class _PosScreenState extends State<PosScreen> {
           ),
           const Divider(height: 20, color: AppTheme.cardBorder),
           // Diskon dan Metode Pembayaran
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               const Text('Diskon Promo', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-              Row(
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
                 children: [0, 5, 10].map((d) {
                   final isSelected = pos.diskonPersen == d.toDouble();
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: ChoiceChip(
-                      label: Text('$d%'),
-                      selected: isSelected,
-                      selectedColor: AppTheme.lightBlueBg,
-                      labelStyle: TextStyle(fontSize: 11, color: isSelected ? AppTheme.primaryBlue : AppTheme.textSecondary, fontWeight: FontWeight.bold),
-                      onSelected: (_) => pos.setDiskon(d.toDouble()),
-                    ),
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('$d%'),
+                    selected: isSelected,
+                    selectedColor: AppTheme.lightBlueBg,
+                    labelStyle: TextStyle(fontSize: 11, color: isSelected ? AppTheme.primaryBlue : AppTheme.textSecondary, fontWeight: FontWeight.bold),
+                    onSelected: (_) => pos.setDiskon(d.toDouble()),
                   );
                 }).toList(),
               ),
@@ -821,8 +1011,17 @@ class _PosScreenState extends State<PosScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Total Pembayaran', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              Text(currency.format(pos.grandTotal), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: AppTheme.primaryBlue)),
+              const Flexible(
+                child: Text('Total Pembayaran', overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(currency.format(pos.grandTotal), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: AppTheme.primaryBlue)),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -895,9 +1094,12 @@ class _PosScreenState extends State<PosScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.75,
-        child: _buildCartPanel(context),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * 0.86,
+          child: _buildCartPanel(context),
+        ),
       ),
     );
   }
@@ -993,9 +1195,10 @@ class _PosScreenState extends State<PosScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dialogCtx, setDialogState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Row(
-            children: const [
+          title: const Row(
+            children: [
               Icon(Icons.receipt_long_rounded, color: AppTheme.accentGreen),
               SizedBox(width: 8),
               Expanded(
@@ -1006,8 +1209,8 @@ class _PosScreenState extends State<PosScreen> {
               ),
             ],
           ),
-          content: SizedBox(
-            width: 390,
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 390),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1237,33 +1440,36 @@ class _PosScreenState extends State<PosScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.add_circle_outline_rounded, color: AppTheme.primaryBlue),
             SizedBox(width: 8),
-            Text('Buka Shift Kasir Baru', style: TextStyle(fontWeight: FontWeight.bold)),
+            Expanded(child: Text('Buka Shift Kasir Baru', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
           ],
         ),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Unit: ${pos.activeUnitNama}', style: const TextStyle(fontWeight: FontWeight.w600, color: AppTheme.textSecondary)),
-              const SizedBox(height: 12),
-              TextField(
-                controller: modalCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Modal Awal Kas Laci (Rp) *',
-                  hintText: '50000',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.account_balance_wallet_rounded, color: AppTheme.primaryBlue),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Unit: ${pos.activeUnitNama}', style: const TextStyle(fontWeight: FontWeight.w600, color: AppTheme.textSecondary)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: modalCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Modal Awal Kas Laci (Rp) *',
+                    hintText: '50000',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.account_balance_wallet_rounded, color: AppTheme.primaryBlue),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1301,43 +1507,46 @@ class _PosScreenState extends State<PosScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.logout_rounded, color: Color(0xFFDC2626)),
             SizedBox(width: 8),
-            Text('Keluar Akun Kasir', style: TextStyle(fontWeight: FontWeight.bold)),
+            Expanded(child: Text('Keluar Akun Kasir', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Apakah kasir "${auth.currentUser?.nama ?? "Kasir"}" yakin ingin keluar dari sesi POS?'),
-            if (pos.shiftIsOpen) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFFF59E0B)),
-                ),
-                child: Row(
-                  children: const [
-                    Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 20),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Perhatian: Shift kasir masih berstatus TERBUKA. Disarankan menutup shift terlebih dahulu agar kas laci tercatat rapi.',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Apakah kasir "${auth.currentUser?.nama ?? "Kasir"}" yakin ingin keluar dari sesi POS?'),
+              if (pos.shiftIsOpen) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFF59E0B)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Perhatian: Shift kasir masih berstatus TERBUKA. Disarankan menutup shift terlebih dahulu agar kas laci tercatat rapi.',
+                          style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
         actions: [
           TextButton(
@@ -1376,133 +1585,146 @@ class _PosScreenState extends State<PosScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
-        padding: const EdgeInsets.all(24),
         decoration: const BoxDecoration(
           color: AppTheme.surfaceWhite,
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    CircleAvatar(
-                      backgroundColor: AppTheme.lightBlueBg,
-                      child: const Icon(Icons.point_of_sale_rounded, color: AppTheme.primaryBlue),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const CircleAvatar(
+                            backgroundColor: AppTheme.lightBlueBg,
+                            child: Icon(Icons.point_of_sale_rounded, color: AppTheme.primaryBlue),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Dashboard Shift Kasir',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+                                ),
+                                Text(
+                                  'Petugas: ${auth.currentUser?.nama ?? "Kasir"} | Unit: ${pos.activeUnitNama}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Dashboard Shift Kasir',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
-                        ),
-                        Text(
-                          'Petugas: ${auth.currentUser?.nama ?? "Kasir"} | Unit: ${pos.activeUnitNama}',
-                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                        ),
-                      ],
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(ctx),
                     ),
                   ],
                 ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () => Navigator.pop(ctx),
+                const Divider(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _buildMetricCard(
+                        title: 'Status Shift',
+                        value: pos.shiftIsOpen ? 'TERBUKA' : 'TERTUTUP',
+                        subtitle: pos.waktuBukaShift.isNotEmpty ? 'Buka: ${pos.waktuBukaShift}' : 'Belum buka shift',
+                        icon: pos.shiftIsOpen ? Icons.check_circle_outline_rounded : Icons.lock_outline_rounded,
+                        color: pos.shiftIsOpen ? AppTheme.accentGreen : const Color(0xFFDC2626),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _buildMetricCard(
+                        title: 'Total Transaksi',
+                        value: '${pos.totalTransaksiShift} Struk',
+                        subtitle: 'Pesanan terselesaikan',
+                        icon: Icons.receipt_long_rounded,
+                        color: AppTheme.primaryBlue,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            const Divider(height: 28),
-            // KARTU METRIK SHIFT
-            Row(
-              children: [
-                Expanded(
-                  child: _buildMetricCard(
-                    title: 'Status Shift',
-                    value: pos.shiftIsOpen ? 'TERBUKA' : 'TERTUTUP',
-                    subtitle: pos.waktuBukaShift.isNotEmpty ? 'Buka: ${pos.waktuBukaShift}' : 'Belum buka shift',
-                    icon: pos.shiftIsOpen ? Icons.check_circle_outline_rounded : Icons.lock_outline_rounded,
-                    color: pos.shiftIsOpen ? AppTheme.accentGreen : const Color(0xFFDC2626),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _buildMetricCard(
+                        title: 'Modal Awal Kasir',
+                        value: currency.format(pos.modalAwal),
+                        subtitle: 'Uang kembalian awal',
+                        icon: Icons.account_balance_wallet_outlined,
+                        color: const Color(0xFF6366F1),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _buildMetricCard(
+                        title: 'Penjualan Shift',
+                        value: currency.format(pos.totalPenjualanShift),
+                        subtitle: 'Tunai: ${currency.format(pos.totalPenjualanTunai)}',
+                        icon: Icons.monetization_on_outlined,
+                        color: const Color(0xFF059669),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppTheme.backgroundLight,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.cardBorder),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildMetricCard(
-                    title: 'Total Transaksi',
-                    value: '${pos.totalTransaksiShift} Struk',
-                    subtitle: 'Pesanan terselesaikan',
-                    icon: Icons.receipt_long_rounded,
-                    color: AppTheme.primaryBlue,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildMetricCard(
-                    title: 'Modal Awal Kasir',
-                    value: currency.format(pos.modalAwal),
-                    subtitle: 'Uang kembalian awal',
-                    icon: Icons.account_balance_wallet_outlined,
-                    color: const Color(0xFF6366F1),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildMetricCard(
-                    title: 'Total Penjualan Shift',
-                    value: currency.format(pos.totalPenjualanShift),
-                    subtitle: 'Tunai: ${currency.format(pos.totalPenjualanTunai)}',
-                    icon: Icons.monetization_on_outlined,
-                    color: const Color(0xFF059669),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.backgroundLight,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.cardBorder),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 10,
                     children: [
-                      const Text('Total Uang Seharusnya di Laci (Tunai)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary)),
-                      const SizedBox(height: 4),
-                      Text(
-                        currency.format(pos.modalAwal + pos.totalPenjualanTunai),
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Total Uang Seharusnya di Laci (Tunai)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary)),
+                          const SizedBox(height: 4),
+                          Text(
+                            currency.format(pos.modalAwal + pos.totalPenjualanTunai),
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+                          ),
+                        ],
+                      ),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue, foregroundColor: Colors.white),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _showBukaShiftDialog(context);
+                        },
+                        icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
+                        label: Text(pos.shiftIsOpen ? 'Perbarui Modal' : 'Buka Shift Baru'),
                       ),
                     ],
                   ),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _showBukaShiftDialog(context);
-                    },
-                    icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
-                    label: Text(pos.shiftIsOpen ? 'Perbarui Modal' : 'Buka Shift Baru'),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
                   child: OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFDC2626),
@@ -1519,7 +1741,7 @@ class _PosScreenState extends State<PosScreen> {
                 ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1545,14 +1767,21 @@ class _PosScreenState extends State<PosScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+              Expanded(
+                child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+              ),
+              const SizedBox(width: 4),
               Icon(icon, size: 18, color: color),
             ],
           ),
           const SizedBox(height: 8),
-          Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+          ),
           const SizedBox(height: 4),
-          Text(subtitle, style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary)),
+          Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary)),
         ],
       ),
     );
@@ -1572,45 +1801,49 @@ class _PosScreenState extends State<PosScreen> {
           final selisih = fisik - tercatatSistem;
 
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: const Text('Rekap Tutup Shift Kasir', style: TextStyle(fontWeight: FontWeight.bold)),
-            content: SizedBox(
-              width: 360,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Kas Modal Awal: ${currency.format(pos.modalAwal)}', style: const TextStyle(fontSize: 13)),
-                  Text('Penjualan Tunai Shift Ini: ${currency.format(pos.totalPenjualanTunai)}', style: const TextStyle(fontSize: 13)),
-                  Text('Penjualan Non-Tunai (QRIS/Transfer): ${currency.format(pos.totalPenjualanNonTunai)}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                  const SizedBox(height: 4),
-                  Text('Total Seharusnya di Laci: ${currency.format(tercatatSistem)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const Divider(height: 20),
-                  const Text('Hitung Uang Fisik di Laci Kasir:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: uangFisikCtrl,
-                    keyboardType: TextInputType.number,
-                    onChanged: (_) => setDialogState(() {}),
-                    decoration: const InputDecoration(labelText: 'Uang Fisik (Rp)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: selisih == 0 ? AppTheme.lightGreenBg : const Color(0xFFFEF2F2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: selisih == 0 ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA)),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Kas Modal Awal: ${currency.format(pos.modalAwal)}', style: const TextStyle(fontSize: 13)),
+                    Text('Penjualan Tunai Shift Ini: ${currency.format(pos.totalPenjualanTunai)}', style: const TextStyle(fontSize: 13)),
+                    Text('Penjualan Non-Tunai (QRIS/Transfer): ${currency.format(pos.totalPenjualanNonTunai)}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                    const SizedBox(height: 4),
+                    Text('Total Seharusnya di Laci: ${currency.format(tercatatSistem)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const Divider(height: 20),
+                    const Text('Hitung Uang Fisik di Laci Kasir:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: uangFisikCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(labelText: 'Uang Fisik (Rp)', border: OutlineInputBorder()),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(selisih == 0 ? 'Status Kas: Sesuai' : 'Selisih Kas:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: selisih == 0 ? AppTheme.accentGreen : const Color(0xFFDC2626))),
-                        Text(currency.format(selisih), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: selisih == 0 ? AppTheme.accentGreen : const Color(0xFFDC2626))),
-                      ],
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: selisih == 0 ? AppTheme.lightGreenBg : const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: selisih == 0 ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(child: Text(selisih == 0 ? 'Status Kas: Sesuai' : 'Selisih Kas:', overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: selisih == 0 ? AppTheme.accentGreen : const Color(0xFFDC2626)))),
+                          const SizedBox(width: 8),
+                          Text(currency.format(selisih), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: selisih == 0 ? AppTheme.accentGreen : const Color(0xFFDC2626))),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -1785,8 +2018,8 @@ class _PosScreenState extends State<PosScreen> {
                 ),
               ],
             ),
-            content: SizedBox(
-              width: 500,
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 500),
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1887,6 +2120,7 @@ class _PosScreenState extends State<PosScreen> {
                             flex: 2,
                             child: DropdownButtonFormField<String>(
                               key: ValueKey('satuan_katalog_${selectedTipe.name}'),
+                              isExpanded: true,
                               initialValue: selectedSatuan,
                               decoration: InputDecoration(
                                 labelText: isRental ? 'Satuan Durasi' : 'Satuan',
@@ -1896,7 +2130,7 @@ class _PosScreenState extends State<PosScreen> {
                                   .map(
                                     (s) => DropdownMenuItem<String>(
                                       value: s,
-                                      child: Text(s),
+                                      child: Text(s, overflow: TextOverflow.ellipsis),
                                     ),
                                   )
                                   .toList(),
@@ -1958,8 +2192,9 @@ class _PosScreenState extends State<PosScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            const Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
                               children: [
                                 Text(
                                   'Harga & Kalkulator Margin',
@@ -2086,13 +2321,14 @@ class _PosScreenState extends State<PosScreen> {
                             Expanded(
                               child: DropdownButtonFormField<String>(
                                 key: ValueKey('satuan_adhoc_${selectedTipe.name}'),
+                                isExpanded: true,
                                 initialValue: selectedSatuan,
                                 decoration: const InputDecoration(
                                   labelText: 'Satuan',
                                   border: OutlineInputBorder(),
                                 ),
                                 items: satuanList
-                                    .map((s) => DropdownMenuItem<String>(value: s, child: Text(s)))
+                                    .map((s) => DropdownMenuItem<String>(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
                                     .toList(),
                                 onChanged: isSaving
                                     ? null
@@ -2353,16 +2589,17 @@ class _PosScreenState extends State<PosScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: const [
+            title: const Row(
+              children: [
                 Icon(Icons.tune_rounded, color: AppTheme.primaryBlue),
                 SizedBox(width: 8),
-                Text('Modifikasi Item Kasir', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Expanded(child: Text('Modifikasi Item Kasir', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
               ],
             ),
-            content: SizedBox(
-              width: 380,
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -2370,20 +2607,20 @@ class _PosScreenState extends State<PosScreen> {
                   children: [
                     const Text('Model Transaksi Item Ini:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textSecondary)),
                     const SizedBox(height: 6),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
                         ChoiceChip(
                           label: const Text('📦 Barang'),
                           selected: curTipe == ItemType.barang,
                           onSelected: (_) => setModalState(() => curTipe = ItemType.barang),
                         ),
-                        const SizedBox(width: 6),
                         ChoiceChip(
                           label: const Text('⏱️ Sewa'),
                           selected: curTipe == ItemType.rental,
                           onSelected: (_) => setModalState(() => curTipe = ItemType.rental),
                         ),
-                        const SizedBox(width: 6),
                         ChoiceChip(
                           label: const Text('🛠️ Jasa'),
                           selected: curTipe == ItemType.jasa,
@@ -2530,39 +2767,42 @@ class _PosScreenState extends State<PosScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.person_pin_rounded, color: AppTheme.primaryBlue),
             SizedBox(width: 8),
-            Text('Informasi Pelanggan & Meja', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            Expanded(child: Text('Informasi Pelanggan & Meja', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
           ],
         ),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: custCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Nama Pelanggan / Nomor HP',
-                  hintText: 'Bpk. Budi / 08123...',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person_outline),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: custCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Pelanggan / Nomor HP',
+                    hintText: 'Bpk. Budi / 08123...',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.person_outline),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Nomor Meja / Kamar / Catatan Khusus',
-                  hintText: 'Meja 05 / Rental Sepeda No. 2',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.notes_rounded),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nomor Meja / Kamar / Catatan Khusus',
+                    hintText: 'Meja 05 / Rental Sepeda No. 2',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.notes_rounded),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -2597,193 +2837,201 @@ class _PosScreenState extends State<PosScreen> {
           builder: (context, posProv, _) {
             final orders = posProv.activeOrders;
 
-            return SizedBox(
-              height: MediaQuery.of(context).size.height * 0.85,
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                    decoration: const BoxDecoration(
-                      border: Border(bottom: BorderSide(color: AppTheme.cardBorder)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.assignment_turned_in_rounded, color: AppTheme.primaryBlue),
-                            const SizedBox(width: 10),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+            return SafeArea(
+              top: false,
+              child: SizedBox(
+                height: MediaQuery.sizeOf(context).height * 0.85,
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: const BoxDecoration(
+                        border: Border(bottom: BorderSide(color: AppTheme.cardBorder)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Row(
                               children: [
-                                const Text('Pelacak Sewa & Status Jasa', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                                Text('Unit: ${posProv.activeUnitNama} • ${orders.length} pesanan berlangsung', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                                const Icon(Icons.assignment_turned_in_rounded, color: AppTheme.primaryBlue),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text('Pelacak Sewa & Status Jasa', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                      Text('Unit: ${posProv.activeUnitNama} • ${orders.length} pesanan', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                                    ],
+                                  ),
+                                ),
                               ],
                             ),
-                          ],
-                        ),
-                        IconButton(
-                          tooltip: 'Segarkan data',
-                          icon: const Icon(Icons.refresh_rounded, color: AppTheme.primaryBlue),
-                          onPressed: () => posProv.loadActiveOrders(posProv.activeUnitId),
-                        ),
-                      ],
+                          ),
+                          IconButton(
+                            tooltip: 'Segarkan data',
+                            icon: const Icon(Icons.refresh_rounded, color: AppTheme.primaryBlue),
+                            onPressed: () => posProv.loadActiveOrders(posProv.activeUnitId),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: posProv.isLoadingOrders
-                        ? const Center(child: CircularProgressIndicator())
-                        : orders.isEmpty
-                            ? Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: const [
-                                    Icon(Icons.check_circle_outline_rounded, size: 48, color: AppTheme.accentGreen),
-                                    SizedBox(height: 12),
-                                    Text('Semua Layanan & Sewa Selesai', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                                    SizedBox(height: 4),
-                                    Text('Tidak ada barang yang sedang dipinjam atau jasa yang bertugas saat ini.', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                                  ],
-                                ),
-                              )
-                            : ListView.separated(
-                                padding: const EdgeInsets.all(16),
-                                itemCount: orders.length,
-                                separatorBuilder: (_, __) => const SizedBox(height: 12),
-                                itemBuilder: (context, index) {
-                                  final o = orders[index];
-                                  final orderId = o['id'] as int;
-                                  final isRental = o['order_type'] == 'rental';
-                                  final status = o['status'] as String? ?? 'active';
-                                  final isOverdue = status == 'overdue';
-
-                                  return Container(
-                                    padding: const EdgeInsets.all(16),
-                                    decoration: BoxDecoration(
-                                      color: isOverdue ? const Color(0xFFFEF2F2) : Colors.white,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: isOverdue ? const Color(0xFFFECACA) : AppTheme.cardBorder,
-                                        width: isOverdue ? 1.5 : 1,
-                                      ),
-                                    ),
+                    Expanded(
+                      child: posProv.isLoadingOrders
+                          ? const Center(child: CircularProgressIndicator())
+                          : orders.isEmpty
+                              ? const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(24),
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Row(
-                                              children: [
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                                  decoration: BoxDecoration(
-                                                    color: isRental ? const Color(0xFFFEF3C7) : const Color(0xFFE0E7FF),
-                                                    borderRadius: BorderRadius.circular(6),
-                                                  ),
-                                                  child: Text(
-                                                    isRental ? '⏱️ RENTAL SEWA' : '🛠️ LAYANAN JASA',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      fontWeight: FontWeight.bold,
-                                                      color: isRental ? const Color(0xFFD97706) : const Color(0xFF4338CA),
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Text(
-                                                  'Order #${o['id']} (Trx #${o['trx_id']})',
-                                                  style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                                                ),
-                                              ],
-                                            ),
-                                            // Status Badge
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                              decoration: BoxDecoration(
-                                                color: isOverdue
-                                                    ? const Color(0xFFDC2626)
-                                                    : status == 'ready'
-                                                        ? AppTheme.accentGreen
-                                                        : status == 'in_progress'
-                                                            ? AppTheme.primaryBlue
-                                                            : const Color(0xFFF59E0B),
-                                                borderRadius: BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                status.toUpperCase(),
-                                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 10),
-                                        Text(
-                                          o['item_name'] ?? 'Item',
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Pelanggan: ${o['customer_name'] ?? '-'} • Durasi: ${o['duration']} ${o['duration_unit']}',
-                                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Batas Waktu: ${o['expected_end_time']} ${isOverdue ? '(⚠️ MELEBIHI BATAS)' : ''}',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
-                                            color: isOverdue ? const Color(0xFFDC2626) : AppTheme.textSecondary,
-                                          ),
-                                        ),
-                                        if (o['notes'] != null && (o['notes'] as String).isNotEmpty)
-                                          Padding(
-                                            padding: const EdgeInsets.only(top: 4),
-                                            child: Text('Catatan: ${o['notes']}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
-                                          ),
-                                        const Divider(height: 16),
-                                        // Action buttons
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.end,
-                                          children: [
-                                            if (isRental) ...[
-                                              ElevatedButton.icon(
-                                                icon: const Icon(Icons.assignment_return_rounded, size: 16),
-                                                label: const Text('Proses Pengembalian'),
-                                                style: ElevatedButton.styleFrom(
-                                                  backgroundColor: AppTheme.accentGreen,
-                                                  foregroundColor: Colors.white,
-                                                ),
-                                                onPressed: () => _showDialogReturnRental(context, orderId, o['item_name'] ?? 'Barang', isOverdue),
-                                              ),
-                                            ] else ...[
-                                              // Jasa Status Action (Antre -> Dikerjakan -> Siap -> Selesai)
-                                              OutlinedButton(
-                                                onPressed: () => posProv.updateServiceOrderStatus(orderId, 'in_progress'),
-                                                child: const Text('Mulai Kerjakan'),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              ElevatedButton(
-                                                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue),
-                                                onPressed: () => posProv.updateServiceOrderStatus(orderId, 'ready'),
-                                                child: const Text('Siap Diambil'),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              ElevatedButton(
-                                                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen),
-                                                onPressed: () => posProv.updateServiceOrderStatus(orderId, 'completed'),
-                                                child: const Text('Serahkan / Selesai'),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
+                                        Icon(Icons.check_circle_outline_rounded, size: 48, color: AppTheme.accentGreen),
+                                        SizedBox(height: 12),
+                                        Text('Semua Layanan & Sewa Selesai', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                        SizedBox(height: 4),
+                                        Text('Tidak ada barang yang sedang dipinjam atau jasa yang bertugas saat ini.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                                       ],
                                     ),
-                                  );
-                                },
-                              ),
-                  ),
-                ],
+                                  ),
+                                )
+                              : ListView.separated(
+                                  padding: const EdgeInsets.all(16),
+                                  itemCount: orders.length,
+                                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                                  itemBuilder: (context, index) {
+                                    final o = orders[index];
+                                    final orderId = o['id'] as int;
+                                    final isRental = o['order_type'] == 'rental';
+                                    final status = o['status'] as String? ?? 'active';
+                                    final isOverdue = status == 'overdue';
+
+                                    return Container(
+                                      padding: const EdgeInsets.all(16),
+                                      decoration: BoxDecoration(
+                                        color: isOverdue ? const Color(0xFFFEF2F2) : Colors.white,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: isOverdue ? const Color(0xFFFECACA) : AppTheme.cardBorder,
+                                          width: isOverdue ? 1.5 : 1,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            alignment: WrapAlignment.spaceBetween,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            spacing: 8,
+                                            runSpacing: 6,
+                                            children: [
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                decoration: BoxDecoration(
+                                                  color: isRental ? const Color(0xFFFEF3C7) : const Color(0xFFE0E7FF),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  isRental ? '⏱️ RENTAL SEWA' : '🛠️ LAYANAN JASA',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: isRental ? const Color(0xFFD97706) : const Color(0xFF4338CA),
+                                                  ),
+                                                ),
+                                              ),
+                                              Text(
+                                                'Order #${o['id']} (Trx #${o['trx_id']})',
+                                                style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                                              ),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                                decoration: BoxDecoration(
+                                                  color: isOverdue
+                                                      ? const Color(0xFFDC2626)
+                                                      : status == 'ready'
+                                                          ? AppTheme.accentGreen
+                                                          : status == 'in_progress'
+                                                              ? AppTheme.primaryBlue
+                                                              : const Color(0xFFF59E0B),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  status.toUpperCase(),
+                                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            o['item_name'] ?? 'Item',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Pelanggan: ${o['customer_name'] ?? '-'} • Durasi: ${o['duration']} ${o['duration_unit']}',
+                                            style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Batas Waktu: ${o['expected_end_time']} ${isOverdue ? '(⚠️ MELEBIHI BATAS)' : ''}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
+                                              color: isOverdue ? const Color(0xFFDC2626) : AppTheme.textSecondary,
+                                            ),
+                                          ),
+                                          if (o['notes'] != null && (o['notes'] as String).isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: 4),
+                                              child: Text('Catatan: ${o['notes']}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
+                                            ),
+                                          const Divider(height: 16),
+                                          Align(
+                                            alignment: Alignment.centerRight,
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 8,
+                                              alignment: WrapAlignment.end,
+                                              children: [
+                                                if (isRental) ...[
+                                                  ElevatedButton.icon(
+                                                    icon: const Icon(Icons.assignment_return_rounded, size: 16),
+                                                    label: const Text('Proses Pengembalian'),
+                                                    style: ElevatedButton.styleFrom(
+                                                      backgroundColor: AppTheme.accentGreen,
+                                                      foregroundColor: Colors.white,
+                                                    ),
+                                                    onPressed: () => _showDialogReturnRental(context, orderId, o['item_name'] ?? 'Barang', isOverdue),
+                                                  ),
+                                                ] else ...[
+                                                  OutlinedButton(
+                                                    onPressed: () => posProv.updateServiceOrderStatus(orderId, 'in_progress'),
+                                                    child: const Text('Mulai Kerjakan'),
+                                                  ),
+                                                  ElevatedButton(
+                                                    style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryBlue, foregroundColor: Colors.white),
+                                                    onPressed: () => posProv.updateServiceOrderStatus(orderId, 'ready'),
+                                                    child: const Text('Siap Diambil'),
+                                                  ),
+                                                  ElevatedButton(
+                                                    style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen, foregroundColor: Colors.white),
+                                                    onPressed: () => posProv.updateServiceOrderStatus(orderId, 'completed'),
+                                                    child: const Text('Serahkan / Selesai'),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                    ),
+                  ],
+                ),
               ),
             );
           },
@@ -2801,41 +3049,44 @@ class _PosScreenState extends State<PosScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.assignment_return_rounded, color: AppTheme.accentGreen),
             SizedBox(width: 8),
-            Text('Pengembalian Barang Sewa', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            Expanded(child: Text('Pengembalian Barang Sewa', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
           ],
         ),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Barang: $itemName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-              const SizedBox(height: 12),
-              TextField(
-                controller: dendaCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Denda / Biaya Kerusakan (Rp)',
-                  hintText: '0',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626)),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Barang: $itemName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: dendaCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Denda / Biaya Kerusakan (Rp)',
+                    hintText: '0',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626)),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: catatanCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Kondisi Fisik / Catatan Pengembalian',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: catatanCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Kondisi Fisik / Catatan Pengembalian',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [

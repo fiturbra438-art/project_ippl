@@ -85,6 +85,7 @@ class AuthProvider extends ChangeNotifier {
             is2FAAktif: true,
           );
           _isAwaiting2FA = false;
+          _sessionEpoch++;
           notifyListeners();
           return true;
         }
@@ -100,6 +101,7 @@ class AuthProvider extends ChangeNotifier {
         // Platform Guard: Pada Web, izinkan Owner, Manager, dan Admin Gudang
         if (kIsWeb && roleEnum != UserRole.manager && roleEnum != UserRole.owner && roleEnum != UserRole.adminGudang) {
           ApiService.authToken = null;
+          await TokenStorage.store.clear();
           _lastError = 'Akses Web tidak diizinkan untuk peran ini.';
           notifyListeners();
           return false;
@@ -220,6 +222,7 @@ class AuthProvider extends ChangeNotifier {
             unitAksesIds: [],
             is2FAAktif: true,
           );
+          _sessionEpoch++;
           addAuditLog('REGISTER_OWNER', 'AUTH', email, 'Registrasi akun Owner baru: $namaUsahaUtama');
           notifyListeners();
           return true;
@@ -308,6 +311,7 @@ class AuthProvider extends ChangeNotifier {
     _sessionEpoch++;
     ApiService.authToken = null;
     TokenStorage.store.clear();
+    SessionRouteStorage.clear();
     notifyListeners();
   }
 
@@ -336,6 +340,15 @@ class AuthProvider extends ChangeNotifier {
         return;
       }
       final peran = matchRoleFromString(data['peran'] as String? ?? 'kasir');
+      if (kIsWeb &&
+          peran != UserRole.manager &&
+          peran != UserRole.owner &&
+          peran != UserRole.adminGudang) {
+        ApiService.authToken = null;
+        await TokenStorage.store.clear();
+        SessionRouteStorage.clear();
+        return;
+      }
       final unitIds = (data['unit_akses_ids'] as List? ?? [])
           .map((e) => (e as num).toInt())
           .toList();
@@ -353,6 +366,7 @@ class AuthProvider extends ChangeNotifier {
           (_selectedUnitId == null || !unitIds.contains(_selectedUnitId))) {
         _selectedUnitId = unitIds.first;
       }
+      _sessionEpoch++;
     } catch (e) {
       debugPrint('AuthProvider.restoreSession error: $e');
       ApiService.authToken = null;

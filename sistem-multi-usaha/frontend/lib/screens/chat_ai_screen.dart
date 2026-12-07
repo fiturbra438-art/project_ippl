@@ -5,6 +5,7 @@ import '../providers/chat_ai_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import 'dashboard_screen.dart';
 import 'usaha_screen.dart';
 import 'transaksi_screen.dart';
@@ -70,12 +71,35 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
               backgroundColor: AppTheme.surfaceWhite,
               elevation: 0,
               title: const Text('Asisten AI Finansial',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                       color: AppTheme.primaryBlue,
                       fontWeight: FontWeight.bold)),
+              actions: [
+                if (provider.sisaKuotaAi != null)
+                  Center(
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppTheme.lightGreenBg,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Kuota: ${provider.sisaKuotaAi}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.accentGreen,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'chat_ai') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'chat_ai'),
@@ -83,7 +107,7 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
             child: SafeArea(
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                    horizontal: isMobile ? 16 : 32, vertical: 20),
+                    horizontal: isMobile ? 12 : 32, vertical: isMobile ? 10 : 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -140,8 +164,8 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 20, vertical: 8),
-                                child: Row(
-                                  children: const [
+                                child: const Row(
+                                  children: [
                                     SizedBox(
                                       width: 14,
                                       height: 14,
@@ -150,11 +174,13 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
                                           color: AppTheme.primaryBlue),
                                     ),
                                     SizedBox(width: 8),
-                                    Text(
-                                        'AI sedang menganalisis data portofolio...',
-                                        style: TextStyle(
-                                            fontSize: 12,
-                                            color: AppTheme.textMuted)),
+                                    Expanded(
+                                      child: Text(
+                                          'AI sedang menganalisis data portofolio...',
+                                          style: TextStyle(
+                                              fontSize: 12,
+                                              color: AppTheme.textMuted)),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -239,33 +265,42 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                  color: AppTheme.lightBlueBg,
-                  borderRadius: BorderRadius.circular(10)),
-              child: const Icon(Icons.auto_awesome_rounded,
-                  color: AppTheme.primaryBlue, size: 24),
-            ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Text('Konsultasi & Insight AI BI',
-                    style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: AppTheme.textPrimary)),
-                Text(
-                    'Tanyakan apa saja seputar data keuangan, alokasi BCG, dan performa cabang.',
-                    style:
-                        TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-              ],
-            ),
-          ],
+        Expanded(
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                    color: AppTheme.lightBlueBg,
+                    borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.auto_awesome_rounded,
+                    color: AppTheme.primaryBlue, size: 24),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Konsultasi & Insight AI BI',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary)),
+                    Text(
+                        'Tanyakan apa saja seputar data keuangan, alokasi BCG, dan performa cabang.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
+        const SizedBox(width: 12),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
@@ -274,6 +309,7 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
             border: Border.all(color: const Color(0xFFA7F3D0)),
           ),
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(Icons.bolt_rounded,
                   size: 18, color: AppTheme.accentGreen),
@@ -327,16 +363,28 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
                 spacing: 8,
                 runSpacing: 6,
                 children: msg.suggestions!.map((sug) {
-                  return ActionChip(
-                    label: Text(sug,
-                        style: const TextStyle(
-                            fontSize: 12, color: AppTheme.primaryBlue)),
-                    backgroundColor: AppTheme.surfaceWhite,
-                    side: const BorderSide(color: AppTheme.cardBorder),
-                    onPressed: () {
-                      _inputCtrl.text = sug;
-                      _kirimPesan();
-                    },
+                  return Material(
+                    color: AppTheme.surfaceWhite,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: const BorderSide(color: AppTheme.cardBorder),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () {
+                        _inputCtrl.text = sug;
+                        _kirimPesan();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Text(
+                          sug,
+                          softWrap: true,
+                          style: const TextStyle(
+                              fontSize: 12, color: AppTheme.primaryBlue, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ),
                   );
                 }).toList(),
               ),
@@ -371,57 +419,6 @@ class _ChatAiScreenState extends State<ChatAiScreen> {
             icon: const Icon(Icons.send_rounded, color: AppTheme.primaryBlue),
             onPressed:
                 context.watch<ChatAiProvider>().isBusy ? null : _kirimPesan,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio',
-                    style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.assessment_rounded),
-            title: const Text('Laporan Keuangan'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context,
-                  MaterialPageRoute(builder: (_) => const LaporanScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.smart_toy_rounded,
-                color: AppTheme.primaryBlue),
-            title: const Text('Asisten AI'),
-            onTap: () => Navigator.pop(context),
           ),
         ],
       ),

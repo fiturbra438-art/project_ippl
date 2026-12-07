@@ -145,6 +145,7 @@ class _QrisQuickChargeDialogState extends State<QrisQuickChargeDialog> {
     final parsed = _parseNominal();
 
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       title: Row(
         children: [
@@ -180,9 +181,11 @@ class _QrisQuickChargeDialogState extends State<QrisQuickChargeDialog> {
           ),
         ],
       ),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -306,6 +309,7 @@ class _QrisQuickChargeDialogState extends State<QrisQuickChargeDialog> {
               ],
             ],
           ),
+        ),
         ),
       ),
       actions: [

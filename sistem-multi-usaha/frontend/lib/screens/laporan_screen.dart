@@ -7,10 +7,10 @@ import '../services/laporan_csv.dart';
 import '../theme/app_theme.dart';
 import '../widgets/responsive_layout.dart';
 import '../widgets/app_sidebar.dart';
+import '../widgets/app_drawer.dart';
 import 'dashboard_screen.dart';
 import 'usaha_screen.dart';
 import 'transaksi_screen.dart';
-import 'chat_ai_screen.dart';
 
 class LaporanScreen extends StatefulWidget {
   const LaporanScreen({super.key});
@@ -53,7 +53,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
               ],
             )
           : null,
-      drawer: isMobile ? _buildNavigationDrawer(context) : null,
+      drawer: isMobile ? const AppMobileDrawer(activeRoute: 'laporan') : null,
       body: Row(
         children: [
           if (!isMobile) const AppSidebar(activeRoute: 'laporan'),
@@ -65,7 +65,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!isMobile) _buildDesktopHeader(context),
-                    const SizedBox(height: 24),
+                    if (!isMobile) const SizedBox(height: 24),
                     _buildFilters(context),
                     const SizedBox(height: 20),
                     if (context.watch<LaporanProvider>().isLoading)
@@ -98,14 +98,17 @@ class _LaporanScreenState extends State<LaporanScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: const [
-            Text('Laporan Keuangan & Laba Rugi', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.textPrimary)),
-            SizedBox(height: 4),
-            Text('Konsolidasi pemasukan, beban operasional, dan kontribusi laba lintas unit.', style: TextStyle(fontSize: 14, color: AppTheme.textSecondary)),
-          ],
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Laporan Keuangan & Laba Rugi', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: AppTheme.textPrimary)),
+              SizedBox(height: 4),
+              Text('Konsolidasi pemasukan, beban operasional, dan kontribusi laba lintas unit.', style: TextStyle(fontSize: 14, color: AppTheme.textSecondary)),
+            ],
+          ),
         ),
+        const SizedBox(width: 12),
         ElevatedButton.icon(
           onPressed: () => _exportCsv(context),
           icon: const Icon(Icons.file_download_outlined, size: 18),
@@ -121,6 +124,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
     final dateFormat = DateFormat('dd MMM yyyy');
     final paymentOptions = <String?>[null, 'Tunai', 'QRIS', 'Transfer Bank'];
     final statusOptions = <String?>['selesai', 'dibatalkan'];
+    final isCompact = ResponsiveLayout.isCompactPhone(context);
 
     return Wrap(
       spacing: 12,
@@ -128,12 +132,13 @@ class _LaporanScreenState extends State<LaporanScreen> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         SizedBox(
-          width: 220,
+          width: isCompact ? double.infinity : 230,
           child: DropdownButtonFormField<int?>(
-            value: (_unitId == null || units.any((u) => u.id == _unitId)) ? _unitId : null,
+            isExpanded: true,
+            initialValue: (_unitId == null || units.any((u) => u.id == _unitId)) ? _unitId : null,
             decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
             items: [
-              const DropdownMenuItem<int?>(value: null, child: Text('Semua unit yang dapat diakses')),
+              const DropdownMenuItem<int?>(value: null, child: Text('Semua unit yang dapat diakses', overflow: TextOverflow.ellipsis)),
               ...units.map((unit) => DropdownMenuItem<int?>(
                     value: unit.id,
                     child: Text(unit.nama, overflow: TextOverflow.ellipsis),
@@ -153,28 +158,30 @@ class _LaporanScreenState extends State<LaporanScreen> {
           label: Text(_tanggalAkhir == null ? 'Tanggal akhir' : dateFormat.format(_tanggalAkhir!)),
         ),
         SizedBox(
-          width: 170,
+          width: isCompact ? double.infinity : 175,
           child: DropdownButtonFormField<String?>(
-            value: _metodePembayaran,
+            isExpanded: true,
+            initialValue: _metodePembayaran,
             decoration: const InputDecoration(labelText: 'Pembayaran', border: OutlineInputBorder()),
             items: paymentOptions
                 .map((value) => DropdownMenuItem<String?>(
                       value: value,
-                      child: Text(value ?? 'Semua metode'),
+                      child: Text(value ?? 'Semua metode', overflow: TextOverflow.ellipsis),
                     ))
                 .toList(),
             onChanged: (value) => setState(() => _metodePembayaran = value),
           ),
         ),
         SizedBox(
-          width: 160,
+          width: isCompact ? double.infinity : 160,
           child: DropdownButtonFormField<String?>(
-            value: _statusTransaksi,
+            isExpanded: true,
+            initialValue: _statusTransaksi,
             decoration: const InputDecoration(labelText: 'Status', border: OutlineInputBorder()),
             items: statusOptions
                 .map((value) => DropdownMenuItem<String?>(
                       value: value,
-                      child: Text(value == 'selesai' ? 'Selesai' : 'Dibatalkan'),
+                      child: Text(value == 'selesai' ? 'Selesai' : 'Dibatalkan', overflow: TextOverflow.ellipsis),
                     ))
                 .toList(),
             onChanged: (value) => setState(() => _statusTransaksi = value),
@@ -334,12 +341,24 @@ class _LaporanScreenState extends State<LaporanScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(title, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                ),
+              ),
+              const SizedBox(width: 8),
               CircleAvatar(radius: 18, backgroundColor: bg, child: Icon(icon, color: color, size: 18)),
             ],
           ),
           const SizedBox(height: 12),
-          Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color)),
+          ),
           const SizedBox(height: 6),
           Text(subtext, style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
         ],
@@ -357,112 +376,100 @@ class _LaporanScreenState extends State<LaporanScreen> {
         const Text('Kontribusi Laba Bersih per Unit Usaha', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
         const SizedBox(height: 14),
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.cardBorder)),
-          child: Column(
-            children: provider.summary.performaUnit.map((unit) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(unit.namaUnit, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                        Text('${currency.format(unit.labaBersih)} (${unit.kontribusiPersen}%)', style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.accentGreen, fontSize: 13)),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        value: unit.kontribusiPersen / 100,
-                        minHeight: 8,
-                        backgroundColor: const Color(0xFFF1F5F9),
-                        valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primaryBlue),
+          child: provider.summary.performaUnit.isEmpty
+              ? const Text('Belum ada data kontribusi unit untuk periode ini.', style: TextStyle(color: AppTheme.textSecondary, fontSize: 13))
+              : Column(
+                  children: provider.summary.performaUnit.map((unit) {
+                    final clampedProgress = (unit.kontribusiPersen / 100).clamp(0.0, 1.0);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  unit.namaUnit,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                ),
+                                Text(
+                                  '${currency.format(unit.labaBersih)} (${unit.kontribusiPersen}%)',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.accentGreen, fontSize: 13),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: clampedProgress,
+                              minHeight: 8,
+                              backgroundColor: const Color(0xFFF1F5F9),
+                              valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primaryBlue),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                    );
+                  }).toList(),
                 ),
-              );
-            }).toList(),
-          ),
         ),
         const SizedBox(height: 24),
         const Text('Komposisi Beban Operasional', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
         const SizedBox(height: 14),
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(color: AppTheme.surfaceWhite, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.cardBorder)),
-          child: Column(
-            children: provider.summary.rincianPengeluaran.map((kategori) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.circle, size: 10, color: AppTheme.secondaryBlue),
-                        const SizedBox(width: 10),
-                        Text(kategori.nama, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                      ],
-                    ),
-                    Text(
-                      '${currency.format(kategori.nominal)} (${kategori.persen}%)',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
-                    ),
-                  ],
+          child: provider.summary.rincianPengeluaran.isEmpty
+              ? const Text('Belum ada rincian beban untuk periode ini.', style: TextStyle(color: AppTheme.textSecondary, fontSize: 13))
+              : Column(
+                  children: provider.summary.rincianPengeluaran.map((kategori) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.circle, size: 10, color: AppTheme.secondaryBlue),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    kategori.nama,
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              '${currency.format(kategori.nominal)} (${kategori.persen}%)',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }).toList(),
                 ),
-              );
-            }).toList(),
-          ),
         ),
       ],
-    );
-  }
-
-  Widget _buildNavigationDrawer(BuildContext context) {
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: AppTheme.primaryBlue),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Text('MultiUsaha', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Sistem Manajemen Portofolio', style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard_rounded),
-            title: const Text('Dashboard'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.assessment_rounded, color: AppTheme.primaryBlue),
-            title: const Text('Laporan Keuangan'),
-            onTap: () => Navigator.pop(context),
-          ),
-          ListTile(
-            leading: const Icon(Icons.smart_toy_rounded),
-            title: const Text('Asisten AI'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ChatAiScreen()));
-            },
-          ),
-        ],
-      ),
     );
   }
 

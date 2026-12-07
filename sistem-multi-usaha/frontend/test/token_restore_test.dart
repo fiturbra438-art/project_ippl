@@ -1,6 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend_multi_usaha/main.dart';
 import 'package:frontend_multi_usaha/models/user_model.dart';
 import 'package:frontend_multi_usaha/providers/auth_provider.dart';
+import 'package:frontend_multi_usaha/screens/ai_hub_screen.dart';
+import 'package:frontend_multi_usaha/screens/dashboard_screen.dart';
+import 'package:frontend_multi_usaha/screens/gudang_screen.dart';
+import 'package:frontend_multi_usaha/screens/laporan_screen.dart';
+import 'package:frontend_multi_usaha/screens/manager_dashboard_screen.dart';
+import 'package:frontend_multi_usaha/screens/permintaan_stok_screen.dart';
 import 'package:frontend_multi_usaha/services/api_service.dart';
 import 'package:frontend_multi_usaha/services/token_storage.dart';
 
@@ -88,5 +95,20 @@ void main() {
     expect(provider.isAuthenticated, true);
     expect(provider.currentUser?.role, UserRole.adminGudang);
     expect(provider.selectedUnitId, 12);
+    expect(provider.sessionEpoch, greaterThan(0));
+  });
+
+  test('resolveInitialScreenForRole restores authorized route and guards unauthorized ones', () {
+    expect(resolveInitialScreenForRole(UserRole.owner, 'laporan'), isA<LaporanScreen>());
+    expect(resolveInitialScreenForRole(UserRole.owner, 'permintaan_stok'), isA<PermintaanStokScreen>());
+    expect(resolveInitialScreenForRole(UserRole.owner, 'ai_hub'), isA<AiHubScreen>());
+    expect(resolveInitialScreenForRole(UserRole.owner, null), isA<DashboardScreen>());
+
+    // Non-owner tidak boleh loncat ke halaman khusus owner lewat savedRoute
+    expect(resolveInitialScreenForRole(UserRole.manager, 'ai_hub'), isA<ManagerDashboardScreen>());
+    expect(resolveInitialScreenForRole(UserRole.manager, 'users'), isA<ManagerDashboardScreen>());
+    expect(resolveInitialScreenForRole(UserRole.manager, 'permintaan_stok'), isA<PermintaanStokScreen>());
+    expect(resolveInitialScreenForRole(UserRole.adminGudang, 'laporan'), isA<GudangScreen>());
+    expect(resolveInitialScreenForRole(UserRole.adminGudang, 'permintaan_stok'), isA<PermintaanStokScreen>());
   });
 }

@@ -720,11 +720,29 @@ pub async fn update_status_permintaan(
 pub async fn list_stok_opname(
     State(state): State<Arc<AppState>>,
     claims: Claims,
+    Query(q): Query<PermintaanStokQuery>,
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
     let unit_ids = match accessible_unit_ids(&state, &claims).await {
         Ok(ids) => ids,
         Err(response) => return response.into_response(),
+    };
+    let filtered_units: Vec<i32> = match q.unit_id {
+        Some(uid) if uid > 0 => {
+            if !unit_ids.contains(&(uid as i32)) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(ApiResponse::<Vec<StokOpnameModel>> {
+                        status: "error".to_string(),
+                        message: "Anda tidak memiliki akses ke unit usaha ini.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            vec![uid as i32]
+        }
+        _ => unit_ids,
     };
 
     let rows = sqlx::query_as::<_, (i32, i32, i32, Option<i32>, String, String, i32, i32, i32, Option<String>, chrono::NaiveDate)>(
@@ -734,7 +752,7 @@ pub async fn list_stok_opname(
          ORDER BY id DESC"
     )
     .bind(owner_id as i32)
-    .bind(&unit_ids)
+    .bind(&filtered_units)
     .fetch_all(&state.db)
     .await;
 
@@ -831,8 +849,8 @@ pub async fn create_stok_opname(
         .flatten()
         .unwrap_or_else(|| "Unit Usaha".to_string());
 
-    let product_name: Option<String> = sqlx::query_scalar(
-        "SELECT p.nama FROM products p JOIN inventories i ON i.product_id = p.id WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
+    let product_info: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT p.nama, p.kategori FROM products p JOIN inventories i ON i.product_id = p.id WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
     )
     .bind(payload.product_id as i32)
     .bind(owner_id as i32)
@@ -841,8 +859,8 @@ pub async fn create_stok_opname(
     .await
     .ok()
     .flatten();
-    let product_name = match product_name {
-        Some(name) => name,
+    let (product_name, product_kategori) = match product_info {
+        Some(info) => info,
         None => {
             return (
                 StatusCode::NOT_FOUND,
@@ -855,6 +873,21 @@ pub async fn create_stok_opname(
                 .into_response()
         }
     };
+    if product_kategori
+        .as_deref()
+        .unwrap_or("")
+        .eq_ignore_ascii_case("jasa")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<StokOpnameModel> {
+                status: "error".to_string(),
+                message: "Item bertipe jasa tidak memerlukan stok opname.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => {
@@ -1038,16 +1071,328 @@ pub async fn create_stok_opname(
     }
 }
 
-// ==================== 3. TRANSFER STOK ====================
+// ==================== 3. TRANSFER STOK & DIREKTORI GUDANG ====================
 
-pub async fn list_transfer_stok(
+#[derive(Debug, Deserialize)]
+pub struct TransferQuery {
+    pub unit_id: Option<i64>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct TransferUnitOption {
+    pub id: i64,
+    pub nama: String,
+    pub jenis_usaha: String,
+    pub lokasi: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct UnitTransferProduct {
+    pub id: i64,
+    pub unit_id: i64,
+    pub nama: String,
+    pub sku: String,
+    pub stok: i32,
+    pub reserved_qty: i32,
+    pub stok_tersedia: i32,
+    pub satuan: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct MutasiStokItem {
+    pub id: i64,
+    pub jenis: String,
+    pub nama_produk: String,
+    pub jumlah: i32,
+    pub sumber_tujuan: String,
+    pub tanggal: String,
+}
+
+/// Daftar seluruh unit usaha milik bisnis yang sama (metadata direktori tanpa data keuangan)
+/// agar cabang dengan akses 1 unit tetap dapat memilih unit mitra saat mengirim/meminta transfer stok.
+pub async fn list_transfer_units(
     State(state): State<Arc<AppState>>,
     claims: Claims,
+) -> impl IntoResponse {
+    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
+        return response.into_response();
+    }
+
+    let rows: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, nama, jenis_usaha, lokasi
+         FROM business_units
+         WHERE owner_id = $1 AND status = TRUE
+         ORDER BY id ASC",
+    )
+    .bind(claims.owner_id as i32)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let units: Vec<TransferUnitOption> = rows
+        .into_iter()
+        .map(|(id, nama, jenis_usaha, lokasi)| TransferUnitOption {
+            id: id as i64,
+            nama,
+            jenis_usaha,
+            lokasi: lokasi.unwrap_or_default(),
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(ApiResponse::<Vec<TransferUnitOption>> {
+            status: "success".to_string(),
+            message: format!("Berhasil memuat {} unit mitra transfer.", units.len()),
+            data: Some(units),
+        }),
+    )
+        .into_response()
+}
+
+/// Katalog stok tersedia (non-jasa) pada unit sumber milik bisnis yang sama untuk form permintaan/pengiriman transfer.
+pub async fn list_unit_transfer_products(
+    State(state): State<Arc<AppState>>,
+    claims: Claims,
+    Query(q): Query<TransferQuery>,
+) -> impl IntoResponse {
+    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
+        return response.into_response();
+    }
+    let Some(uid) = q.unit_id.filter(|&id| id > 0) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<Vec<UnitTransferProduct>> {
+                status: "error".to_string(),
+                message: "Parameter unit_id wajib diisi.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    };
+
+    let unit_owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM business_units WHERE id = $1 AND owner_id = $2)",
+    )
+    .bind(uid as i32)
+    .bind(claims.owner_id as i32)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(false);
+    if !unit_owned {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<Vec<UnitTransferProduct>> {
+                status: "error".to_string(),
+                message: "Unit usaha sumber bukan milik bisnis Anda.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let rows: Vec<(i32, i32, String, String, i32, i32, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, i.unit_id, p.nama, p.sku, i.qty, i.reserved_qty, p.satuan
+         FROM inventories i
+         JOIN products p ON p.id = i.product_id
+         WHERE p.owner_id = $1 AND i.unit_id = $2
+           AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
+         ORDER BY p.nama ASC, p.id ASC",
+    )
+    .bind(claims.owner_id as i32)
+    .bind(uid as i32)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let items: Vec<UnitTransferProduct> = rows
+        .into_iter()
+        .map(|(id, unit_id, nama, sku, qty, reserved, satuan)| {
+            let stok_tersedia = (qty - reserved).max(0);
+            UnitTransferProduct {
+                id: id as i64,
+                unit_id: unit_id as i64,
+                nama,
+                sku,
+                stok: qty,
+                reserved_qty: reserved,
+                stok_tersedia,
+                satuan: satuan.unwrap_or_else(|| "pcs".to_string()),
+            }
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(ApiResponse::<Vec<UnitTransferProduct>> {
+            status: "success".to_string(),
+            message: format!("Berhasil memuat {} produk tersedia untuk transfer.", items.len()),
+            data: Some(items),
+        }),
+    )
+        .into_response()
+}
+
+/// Riwayat mutasi stok masuk/keluar nyata dari tabel stock_movements (restok, transfer keluar/masuk, koreksi).
+pub async fn list_mutasi_stok(
+    State(state): State<Arc<AppState>>,
+    claims: Claims,
+    Query(q): Query<TransferQuery>,
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
     let unit_ids = match accessible_unit_ids(&state, &claims).await {
         Ok(ids) => ids,
         Err(response) => return response.into_response(),
+    };
+    let filtered_units: Vec<i32> = match q.unit_id {
+        Some(uid) if uid > 0 => {
+            if !unit_ids.contains(&(uid as i32)) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(ApiResponse::<Vec<MutasiStokItem>> {
+                        status: "error".to_string(),
+                        message: "Anda tidak memiliki akses ke unit usaha ini.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            vec![uid as i32]
+        }
+        _ => unit_ids,
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct MutasiRow {
+        id: i32,
+        tipe: String,
+        qty: i32,
+        tanggal: chrono::NaiveDateTime,
+        status: String,
+        unit_asal_id: Option<i32>,
+        unit_tujuan_id: Option<i32>,
+        nama_unit_asal: Option<String>,
+        nama_unit_tujuan: Option<String>,
+        nama_produk: String,
+    }
+
+    let rows = sqlx::query_as::<_, MutasiRow>(
+        "SELECT sm.id, sm.tipe, sm.qty, COALESCE(sm.waktu_terima, sm.waktu_pengiriman, sm.tanggal) AS tanggal,
+                sm.status, sm.unit_asal_id, sm.unit_tujuan_id,
+                ua.nama AS nama_unit_asal, ut.nama AS nama_unit_tujuan, p.nama AS nama_produk
+         FROM stock_movements sm
+         JOIN inventories inv ON sm.inventory_id = inv.id
+         JOIN products p ON inv.product_id = p.id
+         LEFT JOIN business_units ua ON sm.unit_asal_id = ua.id
+         LEFT JOIN business_units ut ON sm.unit_tujuan_id = ut.id
+         WHERE p.owner_id = $1
+           AND (
+             (sm.tipe IN ('masuk', 'keluar') AND inv.unit_id = ANY($2))
+             OR (sm.tipe = 'transfer' AND sm.status IN ('dikirim', 'diterima')
+                 AND (sm.unit_asal_id = ANY($2) OR sm.unit_tujuan_id = ANY($2)))
+           )
+         ORDER BY sm.id DESC
+         LIMIT 100",
+    )
+    .bind(owner_id as i32)
+    .bind(&filtered_units)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let mut hasil = Vec::new();
+    for r in rows {
+        let tanggal_str = r.tanggal.format("%Y-%m-%d %H:%M").to_string();
+        match r.tipe.as_str() {
+            "masuk" => {
+                let tujuan = r.nama_unit_tujuan.unwrap_or_else(|| "Gudang Unit".to_string());
+                hasil.push(MutasiStokItem {
+                    id: r.id as i64,
+                    jenis: "MASUK".to_string(),
+                    nama_produk: r.nama_produk,
+                    jumlah: r.qty,
+                    sumber_tujuan: format!("Restok / Penambahan ke {tujuan}"),
+                    tanggal: tanggal_str,
+                });
+            }
+            "keluar" => {
+                let asal = r.nama_unit_asal.unwrap_or_else(|| "Gudang Unit".to_string());
+                hasil.push(MutasiStokItem {
+                    id: r.id as i64,
+                    jenis: "KELUAR".to_string(),
+                    nama_produk: r.nama_produk,
+                    jumlah: r.qty,
+                    sumber_tujuan: format!("Pengeluaran dari {asal}"),
+                    tanggal: tanggal_str,
+                });
+            }
+            "transfer" => {
+                let asal_nama = r.nama_unit_asal.unwrap_or_else(|| "Unit Asal".to_string());
+                let tujuan_nama = r.nama_unit_tujuan.unwrap_or_else(|| "Unit Tujuan".to_string());
+                let asal_match = r.unit_asal_id.is_some_and(|u| filtered_units.contains(&u));
+                let tujuan_match = r.unit_tujuan_id.is_some_and(|u| filtered_units.contains(&u));
+                if asal_match {
+                    hasil.push(MutasiStokItem {
+                        id: r.id as i64,
+                        jenis: "KELUAR".to_string(),
+                        nama_produk: r.nama_produk.clone(),
+                        jumlah: r.qty,
+                        sumber_tujuan: format!("Transfer ke {tujuan_nama} ({})", r.status),
+                        tanggal: tanggal_str.clone(),
+                    });
+                }
+                if tujuan_match && r.status == "diterima" {
+                    hasil.push(MutasiStokItem {
+                        id: r.id as i64,
+                        jenis: "MASUK".to_string(),
+                        nama_produk: r.nama_produk,
+                        jumlah: r.qty,
+                        sumber_tujuan: format!("Transfer diterima dari {asal_nama}"),
+                        tanggal: tanggal_str,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(ApiResponse::<Vec<MutasiStokItem>> {
+            status: "success".to_string(),
+            message: format!("Berhasil memuat {} riwayat mutasi stok.", hasil.len()),
+            data: Some(hasil),
+        }),
+    )
+        .into_response()
+}
+
+pub async fn list_transfer_stok(
+    State(state): State<Arc<AppState>>,
+    claims: Claims,
+    Query(q): Query<TransferQuery>,
+) -> impl IntoResponse {
+    let owner_id = claims.owner_id;
+    let unit_ids = match accessible_unit_ids(&state, &claims).await {
+        Ok(ids) => ids,
+        Err(response) => return response.into_response(),
+    };
+    let filtered_units: Vec<i32> = match q.unit_id {
+        Some(uid) if uid > 0 => {
+            if !unit_ids.contains(&(uid as i32)) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(ApiResponse::<Vec<TransferStokModel>> {
+                        status: "error".to_string(),
+                        message: "Anda tidak memiliki akses ke unit usaha ini.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+            vec![uid as i32]
+        }
+        _ => unit_ids,
     };
 
     let rows = sqlx::query_as::<_, TransferRow>(
@@ -1074,7 +1419,7 @@ pub async fn list_transfer_stok(
          ORDER BY sm.id DESC",
     )
     .bind(owner_id as i32)
-    .bind(&unit_ids)
+    .bind(&filtered_units)
     .fetch_all(&state.db)
     .await;
 
@@ -1158,11 +1503,26 @@ pub async fn create_transfer_stok(
     if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
         return response.into_response();
     }
-    if let Err(response) = ensure_unit_access(&state, &claims, payload.unit_asal_id).await {
-        return response.into_response();
-    }
-    if let Err(response) = ensure_unit_access(&state, &claims, payload.unit_tujuan_id).await {
-        return response.into_response();
+    // Pemohon transfer wajib memiliki akses ke salah satu pihak:
+    // - Unit Asal (mengirim stok keluar ke cabang lain), ATAU
+    // - Unit Tujuan (meminta stok masuk dari cabang/gudang lain milik bisnis yang sama).
+    let has_asal = ensure_unit_access(&state, &claims, payload.unit_asal_id)
+        .await
+        .is_ok();
+    let has_tujuan = ensure_unit_access(&state, &claims, payload.unit_tujuan_id)
+        .await
+        .is_ok();
+    if !has_asal && !has_tujuan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiResponse::<TransferStokModel> {
+                status: "error".to_string(),
+                message: "Anda harus memiliki akses ke unit asal atau unit tujuan transfer."
+                    .to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
     }
 
     if payload.unit_asal_id == payload.unit_tujuan_id {
@@ -1195,8 +1555,8 @@ pub async fn create_transfer_stok(
             .begin()
             .await
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let source = sqlx::query_as::<_, (i32, i32, i32, String, String, String)>(
-            "SELECT i.id, i.qty, i.reserved_qty, p.nama, ua.nama, ut.nama
+        let source = sqlx::query_as::<_, (i32, i32, i32, String, Option<String>, String, String)>(
+            "SELECT i.id, i.qty, i.reserved_qty, p.nama, p.kategori, ua.nama, ut.nama
              FROM inventories i
              JOIN products p ON p.id = i.product_id
              JOIN business_units ua ON ua.id = i.unit_id
@@ -1212,18 +1572,39 @@ pub async fn create_transfer_stok(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let Some((inventory_id, qty, reserved_qty, product_name, source_name, target_name)) =
-            source
+        let Some((
+            inventory_id,
+            qty,
+            reserved_qty,
+            product_name,
+            product_kategori,
+            source_name,
+            target_name,
+        )) = source
         else {
             return Err((
                 StatusCode::FORBIDDEN,
-                "Produk atau unit transfer tidak valid.".to_string(),
+                "Produk tidak ditemukan di unit asal atau unit transfer tidak valid.".to_string(),
             ));
         };
+        if product_kategori
+            .as_deref()
+            .unwrap_or("")
+            .eq_ignore_ascii_case("jasa")
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Item bertipe jasa tidak dapat ditransfer antar-unit.".to_string(),
+            ));
+        }
         if !transfer_stock_available(qty, reserved_qty, payload.jumlah) {
+            let available = (qty - reserved_qty).max(0);
             return Err((
                 StatusCode::CONFLICT,
-                "Stok tersedia tidak mencukupi.".to_string(),
+                format!(
+                    "Stok tersedia di {} tidak mencukupi (tersedia: {}, diminta: {}).",
+                    source_name, available, payload.jumlah
+                ),
             ));
         }
         let duplicate: bool = sqlx::query_scalar(
@@ -1379,8 +1760,8 @@ pub async fn update_status_transfer(
             .begin()
             .await
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let row = sqlx::query_as::<_, (i32, i32, i32, i32, String)>(
-            "SELECT sm.inventory_id, sm.unit_asal_id, sm.unit_tujuan_id, sm.qty, sm.status
+        let row = sqlx::query_as::<_, (i32, i32, i32, i32, String, Option<i32>)>(
+            "SELECT sm.inventory_id, sm.unit_asal_id, sm.unit_tujuan_id, sm.qty, sm.status, sm.diminta_oleh
              FROM stock_movements sm
              JOIN business_units ua ON ua.id = sm.unit_asal_id
              JOIN business_units ut ON ut.id = sm.unit_tujuan_id
@@ -1393,22 +1774,73 @@ pub async fn update_status_transfer(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let Some((inventory_id, source_id, target_id, qty, current_status)) = row else {
+        let Some((inventory_id, source_id, target_id, qty, current_status, requested_by)) = row
+        else {
             return Err((StatusCode::NOT_FOUND, "Transfer tidak ditemukan.".to_string()));
         };
-        let required_units: &[i32] = match next_status {
-            "disetujui" | "ditolak" | "dibatalkan" => &[source_id, target_id],
-            "dikirim" => &[source_id],
-            "diterima" => &[target_id],
-            _ => unreachable!(),
-        };
-        for unit_id in required_units {
-            if let Err(response) =
-                ensure_unit_access_with_executor(&mut *tx, &state.metrics, &claims, *unit_id as i64)
-                    .await
-            {
-                return Err((response.status(), "Akses unit untuk memproses transfer ditolak.".to_string()));
+        // Otorisasi per pihak yang bertanggung jawab:
+        // - disetujui / ditolak / dikirim: wewenang Unit Asal (pemilik stok) atau Owner
+        // - diterima: wewenang Unit Tujuan (penerima barang) atau Owner
+        // - dibatalkan: boleh oleh pemohon, Unit Asal, Unit Tujuan, atau Owner (sebelum dikirim)
+        match next_status {
+            "disetujui" | "ditolak" | "dikirim" => {
+                if let Err(response) = ensure_unit_access_with_executor(
+                    &mut *tx,
+                    &state.metrics,
+                    &claims,
+                    source_id as i64,
+                )
+                .await
+                {
+                    return Err((
+                        response.status(),
+                        "Hanya Owner atau pengelola Unit Asal yang berwenang menyetujui, menolak, atau mengirim transfer."
+                            .to_string(),
+                    ));
+                }
             }
+            "diterima" => {
+                if let Err(response) = ensure_unit_access_with_executor(
+                    &mut *tx,
+                    &state.metrics,
+                    &claims,
+                    target_id as i64,
+                )
+                .await
+                {
+                    return Err((
+                        response.status(),
+                        "Hanya Owner atau pengelola Unit Tujuan yang berwenang mengonfirmasi penerimaan barang."
+                            .to_string(),
+                    ));
+                }
+            }
+            "dibatalkan" => {
+                let is_requester = requested_by == Some(claims.user_id as i32);
+                let has_source = ensure_unit_access_with_executor(
+                    &mut *tx,
+                    &state.metrics,
+                    &claims,
+                    source_id as i64,
+                )
+                .await
+                .is_ok();
+                let has_target = ensure_unit_access_with_executor(
+                    &mut *tx,
+                    &state.metrics,
+                    &claims,
+                    target_id as i64,
+                )
+                .await
+                .is_ok();
+                if !is_requester && !has_source && !has_target {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "Anda tidak berwenang membatalkan permintaan transfer ini.".to_string(),
+                    ));
+                }
+            }
+            _ => unreachable!(),
         }
         if !valid_transfer_transition(&current_status, next_status) {
             return Err((

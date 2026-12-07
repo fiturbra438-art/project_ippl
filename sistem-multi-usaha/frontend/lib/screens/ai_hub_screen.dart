@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/ai_models.dart';
 import '../providers/ai_suite_provider.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_navigator.dart';
 import '../widgets/responsive_layout.dart';
 import 'dashboard_screen.dart';
 
@@ -48,24 +49,30 @@ class _AiHubScreenState extends State<AiHubScreen>
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: AppTheme.textPrimary),
-          onPressed: () => Navigator.pushReplacement(context,
-              MaterialPageRoute(builder: (_) => const DashboardScreen())),
+          onPressed: () => AppNavigator.backToDashboard(context, const DashboardScreen()),
         ),
-        title: Row(
-          children: const [
+        title: const Row(
+          children: [
             Icon(Icons.auto_awesome_rounded,
                 color: AppTheme.primaryBlue, size: 22),
             SizedBox(width: 8),
-            Text('Owner AI Intelligence Suite',
+            Expanded(
+              child: Text(
+                'Owner AI Intelligence Suite',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     color: AppTheme.textPrimary,
                     fontWeight: FontWeight.bold,
-                    fontSize: 18)),
+                    fontSize: 18),
+              ),
+            ),
           ],
         ),
         bottom: TabBar(
           controller: _tabController,
-          isScrollable: isMobile,
+          isScrollable: !ResponsiveLayout.isDesktop(context),
+          tabAlignment: !ResponsiveLayout.isDesktop(context) ? TabAlignment.start : TabAlignment.fill,
           labelColor: AppTheme.primaryBlue,
           unselectedLabelColor: AppTheme.textSecondary,
           indicatorColor: AppTheme.primaryBlue,
@@ -85,35 +92,38 @@ class _AiHubScreenState extends State<AiHubScreen>
           ],
         ),
       ),
-      body: Column(
-        children: [
-          if (ai.isLoading) const LinearProgressIndicator(minHeight: 2),
-          if (ai.lastError != null)
-            Container(
-              width: double.infinity,
-              color: const Color(0xFFFEF2F2),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Text(
-                ai.lastError!,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: Color(0xFFDC2626),
-                  fontWeight: FontWeight.w600,
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            if (ai.isLoading) const LinearProgressIndicator(minHeight: 2),
+            if (ai.lastError != null)
+              Container(
+                width: double.infinity,
+                color: const Color(0xFFFEF2F2),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Text(
+                  ai.lastError!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFFDC2626),
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabController,
+                children: [
+                  _buildPrediksiPermintaanTab(context, isMobile),
+                  _buildRealokasiStokTab(context, isMobile),
+                  _buildDeteksiAnomaliTab(context, isMobile),
+                  _buildWhatIfSimulasiTab(context, isMobile),
+                ],
+              ),
             ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildPrediksiPermintaanTab(context, isMobile),
-                _buildRealokasiStokTab(context, isMobile),
-                _buildDeteksiAnomaliTab(context, isMobile),
-                _buildWhatIfSimulasiTab(context, isMobile),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -132,12 +142,15 @@ class _AiHubScreenState extends State<AiHubScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
             children: [
-              Column(
+              const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
+                children: [
                   Text('Ramalan Penjualan & Permintaan Stok',
                       style:
                           TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
@@ -148,7 +161,9 @@ class _AiHubScreenState extends State<AiHubScreen>
                           fontSize: 12, color: AppTheme.textSecondary)),
                 ],
               ),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
                   ChoiceChip(
                     label: const Text('7 Hari'),
@@ -161,7 +176,6 @@ class _AiHubScreenState extends State<AiHubScreen>
                             : AppTheme.textSecondary),
                     onSelected: (_) => ai.setHorizonHari(7),
                   ),
-                  const SizedBox(width: 8),
                   ChoiceChip(
                     label: const Text('30 Hari'),
                     selected: ai.horizonHari == 30,
@@ -179,15 +193,15 @@ class _AiHubScreenState extends State<AiHubScreen>
           ),
           const SizedBox(height: 16),
           // Legend status
-          Row(
+          Wrap(
+            spacing: 14,
+            runSpacing: 8,
             children: [
               _buildLegend(
                   const Color(0xFFDC2626), 'Risiko Kehabisan (Stockout)'),
-              const SizedBox(width: 14),
               _buildLegend(
                   const Color(0xFFD97706), 'Risiko Kelebihan (Overstock)'),
-              const SizedBox(width: 14),
-              _buildLegend(AppTheme.accentGreen, 'Aman / Optimal'),
+              _buildLegend(AppTheme.primaryBlue, 'Aman / Optimal'),
             ],
           ),
           const SizedBox(height: 18),
@@ -220,34 +234,94 @@ class _AiHubScreenState extends State<AiHubScreen>
                               ? const Color(0xFFD97706)
                               : AppTheme.primaryBlue);
 
+                      final progressBar = ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: maxPrediksi > 0
+                              ? (p.prediksi / maxPrediksi).clamp(0.05, 1.0)
+                              : 0.05,
+                          minHeight: 14,
+                          backgroundColor: const Color(0xFFF1F5F9),
+                          valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                        ),
+                      );
+                      final riskBadge = isRiskOut
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(4)),
+                              child: const Text('Stockout',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFFDC2626))),
+                            )
+                          : (isRiskOver
+                              ? Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                      color: const Color(0xFFFEF3C7),
+                                      borderRadius: BorderRadius.circular(4)),
+                                  child: const Text('Overstock',
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFFD97706))),
+                                )
+                              : null);
+
+                      if (isMobile) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      p.periode,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${p.prediksi.toInt()} unit',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: barColor),
+                                  ),
+                                  if (riskBadge != null) ...[
+                                    const SizedBox(width: 6),
+                                    riskBadge,
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              progressBar,
+                            ],
+                          ),
+                        );
+                      }
+
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Row(
                           children: [
                             SizedBox(
-                                width: 60,
+                                width: 68,
                                 child: Text(p.periode,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                         fontWeight: FontWeight.w600,
                                         fontSize: 12))),
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: LinearProgressIndicator(
-                                  value: maxPrediksi > 0
-                                      ? (p.prediksi / maxPrediksi)
-                                          .clamp(0.05, 1.0)
-                                      : 0.05,
-                                  minHeight: 14,
-                                  backgroundColor: const Color(0xFFF1F5F9),
-                                  valueColor:
-                                      AlwaysStoppedAnimation<Color>(barColor),
-                                ),
-                              ),
-                            ),
+                            Expanded(child: progressBar),
                             const SizedBox(width: 14),
                             SizedBox(
-                              width: 90,
+                              width: 84,
                               child: Text(
                                 '${p.prediksi.toInt()} unit',
                                 style: TextStyle(
@@ -256,32 +330,7 @@ class _AiHubScreenState extends State<AiHubScreen>
                                     color: barColor),
                               ),
                             ),
-                            if (isRiskOut)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                    color: const Color(0xFFFEF2F2),
-                                    borderRadius: BorderRadius.circular(4)),
-                                child: const Text('Warning Stockout',
-                                    style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFFDC2626))),
-                              ),
-                            if (isRiskOver)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                    color: const Color(0xFFFEF3C7),
-                                    borderRadius: BorderRadius.circular(4)),
-                                child: const Text('Overstock',
-                                    style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFFD97706))),
-                              ),
+                            if (riskBadge != null) riskBadge,
                           ],
                         ),
                       );
@@ -295,15 +344,18 @@ class _AiHubScreenState extends State<AiHubScreen>
 
   Widget _buildLegend(Color color, String label) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
             width: 10,
             height: 10,
             decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
         const SizedBox(width: 6),
-        Text(label,
-            style:
-                const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
+        Flexible(
+          child: Text(label,
+              style:
+                  const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
+        ),
       ],
     );
   }
@@ -314,9 +366,13 @@ class _AiHubScreenState extends State<AiHubScreen>
 
     if (ai.daftarRealokasi.isEmpty) {
       return const Center(
-        child: Text(
-          'Belum ada rekomendasi realokasi stok. Stok antar cabang masih seimbang.',
-          style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Belum ada rekomendasi realokasi stok. Stok antar cabang masih seimbang.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+          ),
         ),
       );
     }
@@ -341,18 +397,25 @@ class _AiHubScreenState extends State<AiHubScreen>
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.auto_awesome_rounded,
-                          color: AppTheme.secondaryBlue, size: 20),
-                      const SizedBox(width: 8),
-                      Text(
-                          'Rekomendasi Pindahkan ${r.jumlahPindah} Unit: ${r.namaProduk}',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 15)),
-                    ],
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.auto_awesome_rounded,
+                            color: AppTheme.secondaryBlue, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                              'Rekomendasi Pindahkan ${r.jumlahPindah} Unit: ${r.namaProduk}',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 15)),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   _buildStatusChip(r.status),
                 ],
               ),
@@ -408,17 +471,18 @@ class _AiHubScreenState extends State<AiHubScreen>
                       fontWeight: FontWeight.bold,
                       color: AppTheme.accentGreen)),
               const Divider(height: 22),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 10,
                 children: [
-                  const Expanded(
-                    child: Text(
-                        'Membuat pengajuan transfer (status pending); stok berubah setelah disetujui & dikirim di menu Gudang.',
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontStyle: FontStyle.italic,
-                            color: AppTheme.textMuted)),
-                  ),
+                  const Text(
+                      'Membuat pengajuan transfer (status pending); stok berubah setelah disetujui & dikirim di menu Gudang.',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontStyle: FontStyle.italic,
+                          color: AppTheme.textMuted)),
                   if (r.status == StatusRekomendasi.pending)
                     ElevatedButton(
                       onPressed: () async {
@@ -471,9 +535,13 @@ class _AiHubScreenState extends State<AiHubScreen>
 
     if (ai.daftarAnomali.isEmpty) {
       return const Center(
-        child: Text(
-          'Tidak ada anomali terdeteksi. Operasional bisnis terpantau aman.',
-          style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Tidak ada anomali terdeteksi. Operasional bisnis terpantau aman.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppTheme.textMuted, fontSize: 13),
+          ),
         ),
       );
     }
@@ -504,20 +572,27 @@ class _AiHubScreenState extends State<AiHubScreen>
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded,
-                          color: isTinggi
-                              ? const Color(0xFFDC2626)
-                              : const Color(0xFFD97706),
-                          size: 22),
-                      const SizedBox(width: 8),
-                      Text(a.judul,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 15)),
-                    ],
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.warning_amber_rounded,
+                            color: isTinggi
+                                ? const Color(0xFFDC2626)
+                                : const Color(0xFFD97706),
+                            size: 22),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(a.judul,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 15)),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -557,8 +632,11 @@ class _AiHubScreenState extends State<AiHubScreen>
                   style: const TextStyle(
                       fontSize: 13, height: 1.45, color: AppTheme.textPrimary)),
               const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
                 children: [
                   Text(
                       'Potensi Kebocoran: ${a.potensiKerugian} • Terdeteksi: ${dateFormat.format(a.waktuDeteksi)}',
@@ -618,44 +696,62 @@ class _AiHubScreenState extends State<AiHubScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Unit Sumber Surplus (Cash Cow):',
-                        style: TextStyle(
-                            fontSize: 13, color: AppTheme.textSecondary)),
-                    Text(
-                        '${ai.unitSumberNama} (Surplus Kas: ${currency.format(ai.nominalSurplusKasLaundry)})',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 13)),
+                    const Expanded(
+                      child: Text('Unit Sumber Surplus (Cash Cow):',
+                          style: TextStyle(
+                              fontSize: 13, color: AppTheme.textSecondary)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                          '${ai.unitSumberNama} (Surplus: ${currency.format(ai.nominalSurplusKasLaundry)})',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 13)),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Unit Penerima Investasi:',
-                        style: TextStyle(
-                            fontSize: 13, color: AppTheme.textSecondary)),
-                    Text('${ai.unitTujuanNama} (${ai.unitTujuanKategori})',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                            color: AppTheme.primaryBlue)),
+                    const Expanded(
+                      child: Text('Unit Penerima Investasi:',
+                          style: TextStyle(
+                              fontSize: 13, color: AppTheme.textSecondary)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('${ai.unitTujuanNama} (${ai.unitTujuanKategori})',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: AppTheme.primaryBlue)),
+                    ),
                   ],
                 ),
                 const Divider(height: 28),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Pilih Persentase Surplus Kas Dialihkan:',
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 14)),
-                    Text(
-                        '${ai.persenAlokasiSurplus.toInt()}% (${currency.format(ai.modalDialokasikan)})',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 16,
-                            color: AppTheme.primaryBlue)),
+                    const Expanded(
+                      child: Text('Pilih Persentase Surplus Kas Dialihkan:',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14)),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                          '${ai.persenAlokasiSurplus.toInt()}% (${currency.format(ai.modalDialokasikan)})',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 15,
+                              color: AppTheme.primaryBlue)),
+                    ),
                   ],
                 ),
                 Slider(
@@ -678,23 +774,26 @@ class _AiHubScreenState extends State<AiHubScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: const [
+                      const Row(
+                        children: [
                           Icon(Icons.insights_rounded,
                               color: AppTheme.accentGreen, size: 20),
                           SizedBox(width: 8),
-                          Text('Hasil Simulasi AI & Proyeksi Dampak Bisnis:',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                  color: AppTheme.accentGreen)),
+                          Expanded(
+                            child: Text('Hasil Simulasi AI & Proyeksi Dampak Bisnis:',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: AppTheme.accentGreen)),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 12),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Modal Baru Disuntikkan:'),
+                          const Expanded(child: Text('Modal Baru Disuntikkan:')),
+                          const SizedBox(width: 8),
                           Text(currency.format(ai.modalDialokasikan),
                               style:
                                   const TextStyle(fontWeight: FontWeight.bold)),
@@ -704,7 +803,8 @@ class _AiHubScreenState extends State<AiHubScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Proyeksi Kenaikan Omzet Unit Penerima:'),
+                          const Expanded(child: Text('Proyeksi Kenaikan Omzet Unit Penerima:')),
+                          const SizedBox(width: 8),
                           Text(
                               '+${currency.format(ai.proyeksiKenaikanOmzetPenerima)}',
                               style: const TextStyle(
@@ -716,7 +816,8 @@ class _AiHubScreenState extends State<AiHubScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Estimasi Laju Pertumbuhan Baru:'),
+                          const Expanded(child: Text('Estimasi Laju Pertumbuhan Baru:')),
+                          const SizedBox(width: 8),
                           Text(
                               '+${ai.proyeksiPertumbuhanPersenPenerima.toStringAsFixed(1)}%',
                               style: const TextStyle(

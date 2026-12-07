@@ -239,6 +239,7 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
     return PopScope(
       canPop: !_session.isPending,
       child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Row(
           children: [
@@ -265,6 +266,8 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                   ),
                   Text(
                     '${widget.unitName} • ${_session.paymentCode}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
                   ),
                 ],
@@ -272,9 +275,11 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
             ),
           ],
         ),
-        content: SizedBox(
-          width: 390,
-          child: SingleChildScrollView(
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 390),
+          child: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -425,28 +430,33 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                     ),
                   ),
                 ] else ...[
-                  // QRIS Dinamis
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppTheme.cardBorder, width: 1.5),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.04),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
+                  // QRIS Dinamis (ukuran responsif agar tidak overflow di HP 360px)
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final qrSize = (constraints.maxWidth - 36).clamp(160.0, 220.0);
+                      return Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppTheme.cardBorder, width: 1.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.04),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                    child: QrImageView(
-                      data: _session.qrisPayload,
-                      version: QrVersions.auto,
-                      size: 220,
-                      backgroundColor: Colors.white,
-                      errorCorrectionLevel: QrErrorCorrectLevel.M,
-                    ),
+                        child: QrImageView(
+                          data: _session.qrisPayload,
+                          version: QrVersions.auto,
+                          size: qrSize,
+                          backgroundColor: Colors.white,
+                          errorCorrectionLevel: QrErrorCorrectLevel.M,
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   // Countdown & Status Polling
@@ -472,16 +482,19 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          _session.autoVerifyEnabled
-                              ? 'Menunggu mutasi GoBiz • ${_formatCountdown(_remainingSeconds)}'
-                              : 'Mode QRIS Manual • ${_formatCountdown(_remainingSeconds)}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: _session.autoVerifyEnabled
-                                ? AppTheme.primaryBlue
-                                : const Color(0xFFB45309),
+                        Flexible(
+                          child: Text(
+                            _session.autoVerifyEnabled
+                                ? 'Menunggu mutasi GoBiz • ${_formatCountdown(_remainingSeconds)}'
+                                : 'Mode QRIS Manual • ${_formatCountdown(_remainingSeconds)}',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _session.autoVerifyEnabled
+                                  ? AppTheme.primaryBlue
+                                  : const Color(0xFFB45309),
+                            ),
                           ),
                         ),
                       ],
@@ -512,7 +525,10 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text('Total Belanja', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            const Flexible(
+                              child: Text('Total Belanja', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            ),
+                            const SizedBox(width: 8),
                             Text(_currency.format(_session.baseAmount), style: const TextStyle(fontSize: 12)),
                           ],
                         ),
@@ -520,7 +536,10 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text('Kode Unik QRIS', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            const Flexible(
+                              child: Text('Kode Unik QRIS', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                            ),
+                            const SizedBox(width: 8),
                             Text(
                               '+Rp ${_session.uniqueCode}',
                               style: const TextStyle(
@@ -567,6 +586,7 @@ class _QrisPaymentDialogState extends State<QrisPaymentDialog> {
                 ],
               ],
             ),
+          ),
           ),
         ),
         actions: _session.isPaid

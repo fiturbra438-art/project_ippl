@@ -5,6 +5,7 @@ import '../models/user_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/usaha_provider.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_navigator.dart';
 import '../widgets/responsive_layout.dart';
 import 'dashboard_screen.dart';
 
@@ -32,7 +33,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
   }
 
   void _onTabChanged() {
-    if (!_tabController.indexIsChanging && _tabController.index == 1 && mounted) {
+    if (!mounted) return;
+    setState(() {});
+    if (!_tabController.indexIsChanging && _tabController.index == 1) {
       context.read<AuthProvider>().loadAuditLogs();
     }
   }
@@ -54,11 +57,18 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: AppTheme.textPrimary),
-          onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen())),
+          onPressed: () => AppNavigator.backToDashboard(context, const DashboardScreen()),
         ),
-        title: const Text('Kelola Pengguna & Audit Log', style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
+        title: const Text(
+          'Kelola Pengguna & Audit Log',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
+        ),
         bottom: TabBar(
           controller: _tabController,
+          isScrollable: isMobile,
+          tabAlignment: isMobile ? TabAlignment.start : TabAlignment.fill,
           labelColor: AppTheme.primaryBlue,
           unselectedLabelColor: AppTheme.textSecondary,
           indicatorColor: AppTheme.primaryBlue,
@@ -68,20 +78,25 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildUserTab(context, isMobile),
-          _buildAuditLogTab(context, isMobile),
-        ],
+      body: SafeArea(
+        top: false,
+        child: TabBarView(
+          controller: _tabController,
+          children: [
+            _buildUserTab(context, isMobile),
+            _buildAuditLogTab(context, isMobile),
+          ],
+        ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppTheme.primaryBlue,
-        foregroundColor: Colors.white,
-        onPressed: () => _showTambahUserDialog(context),
-        icon: const Icon(Icons.person_add_rounded),
-        label: const Text('Tambah User'),
-      ),
+      floatingActionButton: _tabController.index == 0
+          ? FloatingActionButton.extended(
+              backgroundColor: AppTheme.primaryBlue,
+              foregroundColor: Colors.white,
+              onPressed: () => _showTambahUserDialog(context),
+              icon: const Icon(Icons.person_add_rounded),
+              label: const Text('Tambah User'),
+            )
+          : null,
     );
   }
 
@@ -91,7 +106,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
     final isManager = auth.currentUser?.role == UserRole.manager;
 
     return ListView.separated(
-      padding: EdgeInsets.symmetric(horizontal: isMobile ? 16 : 32, vertical: 20),
+      padding: EdgeInsets.fromLTRB(isMobile ? 16 : 32, 20, isMobile ? 16 : 32, 88),
       itemCount: auth.penggunaList.length,
       separatorBuilder: (_, __) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
@@ -112,98 +127,128 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
           aksesLabel = 'Ditugaskan di: $unitNames';
         }
 
+        final userInfoColumn = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(u.nama, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                _buildRoleBadge(u.role),
+                if (u.is2FAAktif)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(color: AppTheme.lightGreenBg, borderRadius: BorderRadius.circular(4)),
+                    child: const Text('2FA ON', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(u.email, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(Icons.storefront_rounded, size: 14, color: AppTheme.primaryBlue),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    aksesLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: u.unitAksesIds.isEmpty && u.role != UserRole.owner && u.role != UserRole.auditor
+                          ? const Color(0xFFDC2626)
+                          : AppTheme.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final controlsRow = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canManage) ...[
+              IconButton(
+                tooltip: 'Atur Posisi & Penempatan Unit',
+                icon: const Icon(Icons.edit_location_alt_rounded, color: AppTheme.primaryBlue),
+                onPressed: () => _showEditUserDialog(context, u),
+              ),
+              IconButton(
+                tooltip: 'Cabut Seluruh Akses',
+                icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFDC2626)),
+                onPressed: () => _konfirmasiHapusPengguna(context, u),
+              ),
+            ],
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Switch(
+                  value: u.isAktif,
+                  activeThumbColor: AppTheme.accentGreen,
+                  onChanged: (!canManage || isManager) ? null : (_) async {
+                    final ok = await auth.toggleStatusPengguna(u.id);
+                    if (!ok && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(auth.lastError ?? 'Gagal mengubah status pengguna.')));
+                    }
+                  },
+                ),
+                Text(u.isAktif ? 'Aktif' : 'Nonaktif', style: TextStyle(fontSize: 11, color: u.isAktif ? AppTheme.accentGreen : AppTheme.textMuted)),
+              ],
+            ),
+          ],
+        );
+
         return Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: AppTheme.surfaceWhite,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppTheme.cardBorder),
           ),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 24,
-                backgroundColor: _getRoleBgColor(u.role),
-                child: Text(
-                  u.nama.isNotEmpty ? u.nama[0] : 'U',
-                  style: TextStyle(fontWeight: FontWeight.bold, color: _getRoleTextColor(u.role)),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
+          child: isMobile
+              ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(u.nama, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                        const SizedBox(width: 8),
-                        _buildRoleBadge(u.role),
-                        if (u.is2FAAktif) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(color: AppTheme.lightGreenBg, borderRadius: BorderRadius.circular(4)),
-                            child: const Text('2FA ON', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppTheme.accentGreen)),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(u.email, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        const Icon(Icons.storefront_rounded, size: 14, color: AppTheme.primaryBlue),
-                        const SizedBox(width: 6),
-                        Expanded(
+                        CircleAvatar(
+                          radius: 22,
+                          backgroundColor: _getRoleBgColor(u.role),
                           child: Text(
-                            aksesLabel,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: u.unitAksesIds.isEmpty && u.role != UserRole.owner && u.role != UserRole.auditor
-                                  ? const Color(0xFFDC2626)
-                                  : AppTheme.textPrimary,
-                            ),
+                            u.nama.isNotEmpty ? u.nama[0] : 'U',
+                            style: TextStyle(fontWeight: FontWeight.bold, color: _getRoleTextColor(u.role)),
                           ),
                         ),
+                        const SizedBox(width: 12),
+                        Expanded(child: userInfoColumn),
                       ],
                     ),
+                    const Divider(height: 18),
+                    Align(alignment: Alignment.centerRight, child: controlsRow),
+                  ],
+                )
+              : Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 24,
+                      backgroundColor: _getRoleBgColor(u.role),
+                      child: Text(
+                        u.nama.isNotEmpty ? u.nama[0] : 'U',
+                        style: TextStyle(fontWeight: FontWeight.bold, color: _getRoleTextColor(u.role)),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(child: userInfoColumn),
+                    const SizedBox(width: 12),
+                    controlsRow,
                   ],
                 ),
-              ),
-              Row(
-                children: [
-                  if (canManage) ...[
-                    IconButton(
-                      tooltip: 'Atur Posisi & Penempatan Unit',
-                      icon: const Icon(Icons.edit_location_alt_rounded, color: AppTheme.primaryBlue),
-                      onPressed: () => _showEditUserDialog(context, u),
-                    ),
-                    IconButton(
-                      tooltip: 'Cabut Seluruh Akses',
-                      icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFDC2626)),
-                      onPressed: () => _konfirmasiHapusPengguna(context, u),
-                    ),
-                  ],
-                  Column(
-                    children: [
-                      Switch(
-                        value: u.isAktif,
-                        activeColor: AppTheme.accentGreen,
-                        onChanged: (!canManage || isManager) ? null : (_) async {
-                          final ok = await auth.toggleStatusPengguna(u.id);
-                          if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(auth.lastError ?? 'Gagal mengubah status pengguna.')));
-                        },
-                      ),
-                      Text(u.isAktif ? 'Aktif' : 'Nonaktif', style: TextStyle(fontSize: 11, color: u.isAktif ? AppTheme.accentGreen : AppTheme.textMuted)),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
         );
       },
     );
@@ -267,21 +312,32 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('${log.aktor} (${log.role.label})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        Expanded(
+                          child: Text(
+                            '${log.aktor} (${log.role.label})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Text(dateFormat.format(log.waktu), style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(4)),
                           child: Text(log.aksi, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
                         ),
-                        const SizedBox(width: 6),
                         Text('Modul: ${log.modul}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                       ],
                     ),
@@ -384,6 +440,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dialogCtx, setState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
@@ -393,11 +450,13 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                 child: const Icon(Icons.assignment_ind_rounded, color: AppTheme.primaryBlue, size: 20),
               ),
               const SizedBox(width: 10),
-              const Text('Atur Posisi & Penempatan Unit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const Expanded(
+                child: Text('Atur Posisi & Penempatan Unit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ),
             ],
           ),
-          content: SizedBox(
-            width: 480,
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -412,14 +471,15 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   const SizedBox(height: 14),
                   if (!isManager) ...[
                     DropdownButtonFormField<UserRole>(
-                      value: selectedRole,
+                      isExpanded: true,
+                      initialValue: selectedRole,
                       decoration: const InputDecoration(
                         labelText: 'Posisi / Peran Jabatan',
                         border: OutlineInputBorder(),
                         prefixIcon: Icon(Icons.badge_rounded, color: AppTheme.primaryBlue),
                       ),
                       items: [UserRole.manager, UserRole.kasir, UserRole.adminGudang, UserRole.auditor]
-                          .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
+                          .map((r) => DropdownMenuItem(value: r, child: Text(r.label, overflow: TextOverflow.ellipsis)))
                           .toList(),
                       onChanged: (val) {
                         if (val != null) {
@@ -436,38 +496,40 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   const Text('Karyawan hanya bisa membuka modul, POS, dan data di cabang yang dipilih.', style: TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
                   const SizedBox(height: 10),
 
-                  Container(
-                      decoration: BoxDecoration(
-                        border: Border.all(color: AppTheme.cardBorder),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        children: daftarUsaha.map((usaha) {
-                          final isChecked = selectedUnitIds.contains(usaha.id);
-                          return CheckboxListTile(
-                            dense: true,
-                            title: Text(usaha.nama, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                            subtitle: Text('${usaha.jenisUsaha} • ${usaha.lokasi}', style: const TextStyle(fontSize: 11)),
-                            secondary: Icon(
-                              usaha.hasPos ? Icons.point_of_sale_rounded : Icons.warehouse_rounded,
-                              size: 20,
-                              color: isChecked ? AppTheme.primaryBlue : AppTheme.textMuted,
-                            ),
-                            value: isChecked,
-                            activeColor: AppTheme.primaryBlue,
-                            onChanged: (val) {
-                              setState(() {
-                                if (val == true) {
-                                  selectedUnitIds.add(usaha.id);
-                                } else {
-                                  selectedUnitIds.remove(usaha.id);
-                                }
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
+                  Material(
+                    color: Colors.transparent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: const BorderSide(color: AppTheme.cardBorder),
                     ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: daftarUsaha.map((usaha) {
+                        final isChecked = selectedUnitIds.contains(usaha.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          title: Text(usaha.nama, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          subtitle: Text('${usaha.jenisUsaha} • ${usaha.lokasi}', style: const TextStyle(fontSize: 11)),
+                          secondary: Icon(
+                            usaha.hasPos ? Icons.point_of_sale_rounded : Icons.warehouse_rounded,
+                            size: 20,
+                            color: isChecked ? AppTheme.primaryBlue : AppTheme.textMuted,
+                          ),
+                          value: isChecked,
+                          activeColor: AppTheme.primaryBlue,
+                          onChanged: (val) {
+                            setState(() {
+                              if (val == true) {
+                                selectedUnitIds.add(usaha.id);
+                              } else {
+                                selectedUnitIds.remove(usaha.id);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -514,10 +576,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dialogCtx, setDialogState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('Tambah Karyawan & Tentukan Posisi', style: TextStyle(fontWeight: FontWeight.bold)),
-          content: SizedBox(
-            width: 460,
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -541,10 +604,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<UserRole>(
-                    value: availableRoles.contains(selectedRole) ? selectedRole : UserRole.kasir,
+                    isExpanded: true,
+                    initialValue: availableRoles.contains(selectedRole) ? selectedRole : UserRole.kasir,
                     decoration: const InputDecoration(labelText: 'Posisi / Jabatan *', border: OutlineInputBorder()),
                     items: availableRoles
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r.label)))
+                        .map((r) => DropdownMenuItem(value: r, child: Text(r.label, overflow: TextOverflow.ellipsis)))
                         .toList(),
                     onChanged: (val) {
                       if (val != null) setDialogState(() => selectedRole = val);
@@ -553,11 +617,13 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                   const SizedBox(height: 16),
                   const Text('Tugaskan ke Unit Usaha (Akses Terbatas):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 8),
-                  Container(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppTheme.cardBorder),
+                  Material(
+                    color: Colors.transparent,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
+                      side: const BorderSide(color: AppTheme.cardBorder),
                     ),
+                    clipBehavior: Clip.antiAlias,
                     child: Column(
                       children: daftarUsaha.map((usaha) {
                         final isChecked = selectedUnitIds.contains(usaha.id);

@@ -6,17 +6,71 @@ class GudangProvider extends ChangeNotifier {
   // Data gudang yang disinkronkan langsung dari PostgreSQL backend
   List<TransferStokModel> _daftarTransfer = [];
   List<StokOpnameModel> _daftarOpname = [];
-  final List<MutasiStokModel> _daftarMutasi = [];
+  List<MutasiStokModel> _daftarMutasi = [];
+  List<TransferUnitOption> _daftarUnitMitra = [];
+  int? _lastFilterUnitId;
   bool _isLoading = false;
   String? _lastError;
 
   List<TransferStokModel> get daftarTransfer => _daftarTransfer;
   List<StokOpnameModel> get daftarOpname => _daftarOpname;
   List<MutasiStokModel> get daftarMutasi => _daftarMutasi;
+  List<TransferUnitOption> get daftarUnitMitra => _daftarUnitMitra;
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
 
+  Future<void> fetchTransferUnitsFromApi() async {
+    try {
+      final res = await ApiService.get('/gudang/units');
+      if (res != null && res['status'] == 'success' && res['data'] is List) {
+        final list = res['data'] as List;
+        _daftarUnitMitra = list.map<TransferUnitOption>((item) {
+          return TransferUnitOption(
+            id: (item['id'] as num).toInt(),
+            nama: item['nama'] as String? ?? '',
+            jenisUsaha: item['jenis_usaha'] as String? ?? '',
+            lokasi: item['lokasi'] as String? ?? '',
+          );
+        }).toList();
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('GudangProvider.fetchTransferUnitsFromApi error: $e');
+    }
+  }
+
+  Future<List<UnitTransferProduct>> fetchUnitProductsForTransfer(int unitId) async {
+    try {
+      final res = await ApiService.get('/gudang/unit-products?unit_id=$unitId');
+      if (res != null && res['status'] == 'success' && res['data'] is List) {
+        final list = res['data'] as List;
+        return list.map<UnitTransferProduct>((item) {
+          final stok = (item['stok'] as num?)?.toInt() ?? 0;
+          final reserved = (item['reserved_qty'] as num?)?.toInt() ?? 0;
+          final tersedia = (item['stok_tersedia'] as num?)?.toInt() ?? (stok - reserved).clamp(0, stok);
+          return UnitTransferProduct(
+            id: (item['id'] as num).toInt(),
+            unitId: (item['unit_id'] as num?)?.toInt() ?? unitId,
+            nama: item['nama'] as String? ?? '',
+            sku: item['sku'] as String? ?? '',
+            stok: stok,
+            reservedQty: reserved,
+            stokTersedia: tersedia,
+            satuan: item['satuan'] as String? ?? 'pcs',
+          );
+        }).toList();
+      }
+      if (res != null && res['status'] == 'error') {
+        _lastError = res['message'] as String?;
+      }
+    } catch (e) {
+      debugPrint('GudangProvider.fetchUnitProductsForTransfer error: $e');
+    }
+    return const [];
+  }
+
   Future<void> fetchTransferFromApi({int? unitId}) async {
+    _lastFilterUnitId = unitId;
     _isLoading = true;
     _lastError = null;
     notifyListeners();
@@ -45,6 +99,10 @@ class GudangProvider extends ChangeNotifier {
             jumlah: (item['jumlah'] as num?)?.toInt() ?? 1,
             waktuKirim: DateTime.tryParse(item['waktu_kirim'] as String? ?? '') ?? DateTime.now(),
             waktuTerima: DateTime.tryParse(item['waktu_terima'] as String? ?? ''),
+            pemohon: item['pemohon'] as String?,
+            disetujuiOleh: item['disetujui_oleh'] as String?,
+            dikirimOleh: item['dikirim_oleh'] as String?,
+            diterimaOleh: item['diterima_oleh'] as String?,
             alasanPenolakan: item['alasan_penolakan'] as String?,
             dibatalkanOleh: item['dibatalkan_oleh'] as String?,
             status: stEnum,
@@ -74,9 +132,9 @@ class GudangProvider extends ChangeNotifier {
           return StokOpnameModel(
             id: (item['id'] as num).toInt(),
             unitId: (item['unit_id'] as num).toInt(),
-             namaUnit: item['nama_unit'] as String? ?? '',
-             productId: ((item['product_id'] ?? item['produk_id']) as num?)?.toInt() ?? 0,
-             namaProduk: item['nama_produk'] as String? ?? '',
+            namaUnit: item['nama_unit'] as String? ?? '',
+            productId: ((item['product_id'] ?? item['produk_id']) as num?)?.toInt() ?? 0,
+            namaProduk: item['nama_produk'] as String? ?? '',
             stokSistem: (item['stok_sistem'] as num?)?.toInt() ?? 0,
             stokFisik: (item['stok_fisik'] as num?)?.toInt() ?? 0,
             alasan: item['alasan'] as String? ?? '',
@@ -94,7 +152,30 @@ class GudangProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> kirimTransferStok(TransferStokModel transfer) async {
+  Future<void> fetchMutasiFromApi({int? unitId}) async {
+    try {
+      final endpoint = (unitId != null && unitId > 0) ? '/gudang/mutasi?unit_id=$unitId' : '/gudang/mutasi';
+      final res = await ApiService.get(endpoint);
+      if (res != null && res['status'] == 'success' && res['data'] is List) {
+        final list = res['data'] as List;
+        _daftarMutasi = list.map<MutasiStokModel>((item) {
+          return MutasiStokModel(
+            id: (item['id'] as num).toInt(),
+            jenis: (item['jenis'] as String? ?? 'MASUK').toUpperCase(),
+            namaProduk: item['nama_produk'] as String? ?? '',
+            jumlah: (item['jumlah'] as num?)?.toInt() ?? 0,
+            sumberTujuan: item['sumber_tujuan'] as String? ?? '',
+            tanggal: DateTime.tryParse(item['tanggal'] as String? ?? '') ?? DateTime.now(),
+          );
+        }).toList();
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('GudangProvider.fetchMutasiFromApi error: $e');
+    }
+  }
+
+  Future<bool> kirimTransferStok(TransferStokModel transfer, {int? activeUnitId}) async {
     _lastError = null;
     try {
       final res = await ApiService.post('/gudang/transfer', {
@@ -104,13 +185,13 @@ class GudangProvider extends ChangeNotifier {
         'jumlah': transfer.jumlah,
       });
       if (res != null && res['status'] == 'success') {
-        await fetchTransferFromApi(unitId: transfer.unitAsalId);
+        await fetchTransferFromApi(unitId: activeUnitId ?? _lastFilterUnitId);
         return true;
       }
-      _lastError = res?['message'] as String? ?? 'Gagal mengirim transfer stok.';
+      _lastError = res?['message'] as String? ?? 'Gagal mengajukan transfer stok.';
     } catch (e) {
       debugPrint('GudangProvider.kirimTransferStok error: $e');
-      _lastError = 'Gagal mengirim transfer stok: $e';
+      _lastError = 'Gagal mengajukan transfer stok: $e';
     }
 
     notifyListeners();
@@ -145,7 +226,10 @@ class GudangProvider extends ChangeNotifier {
         if (alasan != null) 'alasan': alasan,
       });
       if (res != null && res['status'] == 'success') {
-        await fetchTransferFromApi();
+        await Future.wait([
+          fetchTransferFromApi(unitId: _lastFilterUnitId),
+          fetchMutasiFromApi(unitId: _lastFilterUnitId),
+        ]);
         return true;
       }
       _lastError = res?['message'] as String? ?? 'Gagal memperbarui status transfer.';
@@ -162,8 +246,8 @@ class GudangProvider extends ChangeNotifier {
     _lastError = null;
     try {
       final res = await ApiService.post('/gudang/opname', {
-         'unit_id': opname.unitId,
-         'product_id': opname.productId,
+        'unit_id': opname.unitId,
+        'product_id': opname.productId,
         'stok_fisik': opname.stokFisik,
         'alasan': opname.alasan,
       });
@@ -180,5 +264,4 @@ class GudangProvider extends ChangeNotifier {
     notifyListeners();
     return false;
   }
-
 }

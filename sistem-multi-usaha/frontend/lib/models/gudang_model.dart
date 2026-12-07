@@ -1,5 +1,41 @@
 enum StatusTransfer { pending, disetujui, ditolak, dikirim, diterima, dibatalkan }
 
+class TransferUnitOption {
+  final int id;
+  final String nama;
+  final String jenisUsaha;
+  final String lokasi;
+
+  const TransferUnitOption({
+    required this.id,
+    required this.nama,
+    this.jenisUsaha = '',
+    this.lokasi = '',
+  });
+}
+
+class UnitTransferProduct {
+  final int id;
+  final int unitId;
+  final String nama;
+  final String sku;
+  final int stok;
+  final int reservedQty;
+  final int stokTersedia;
+  final String satuan;
+
+  const UnitTransferProduct({
+    required this.id,
+    required this.unitId,
+    required this.nama,
+    required this.sku,
+    required this.stok,
+    this.reservedQty = 0,
+    required this.stokTersedia,
+    this.satuan = 'pcs',
+  });
+}
+
 class TransferStokModel {
   final int id;
   final int unitAsalId;
@@ -11,6 +47,10 @@ class TransferStokModel {
   final int jumlah;
   final DateTime waktuKirim;
   DateTime? waktuTerima;
+  final String? pemohon;
+  final String? disetujuiOleh;
+  final String? dikirimOleh;
+  final String? diterimaOleh;
   final String? alasanPenolakan;
   final String? dibatalkanOleh;
   StatusTransfer status;
@@ -26,6 +66,10 @@ class TransferStokModel {
     required this.jumlah,
     required this.waktuKirim,
     this.waktuTerima,
+    this.pemohon,
+    this.disetujuiOleh,
+    this.dikirimOleh,
+    this.diterimaOleh,
     this.alasanPenolakan,
     this.dibatalkanOleh,
     this.status = StatusTransfer.pending,
@@ -63,7 +107,7 @@ class MutasiStokModel {
   final String jenis; // 'MASUK', 'KELUAR'
   final String namaProduk;
   final int jumlah;
-  final String sumberTujuan; // misal: Pemasok A, Konsumsi Kafe
+  final String sumberTujuan; // misal: Restok, Transfer dari/ke Unit
   final DateTime tanggal;
 
   MutasiStokModel({

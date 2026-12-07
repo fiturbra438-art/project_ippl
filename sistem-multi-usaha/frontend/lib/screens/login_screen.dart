@@ -131,8 +131,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Scaffold(
       backgroundColor: isMobile ? AppTheme.surfaceWhite : AppTheme.backgroundLight,
-      body: Center(
-        child: SingleChildScrollView(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 460),
@@ -176,6 +177,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       auth.isAwaiting2FA
                           ? 'Verifikasi 2 Faktor (2FA)'
                           : (_isRegisterMode ? 'Registrasi Akun Owner' : 'MultiUsaha Login'),
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.w800,
@@ -296,6 +298,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       onPressed: _isLoading ? null : _handleAction,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.primaryBlue,
+                        foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       child: _isLoading
@@ -344,6 +347,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

@@ -21,7 +21,7 @@ class AppTheme {
   static const Color secondaryBlue = Color(0xFF3B82F6); // Blue 500
   static const Color lightBlueBg = Color(0xFFF0F5FF);
   
-  static const Color accentGreen = Color(0xFF10B981); // Emerald 500
+  static const Color accentGreen = Color(0xFF059669); // Emerald 600 (kontras lebih tajam di Web & Android)
   static const Color lightGreenBg = Color(0xFFECFDF5);
   
   static const Color surfaceWhite = Color(0xFFFFFFFF);
@@ -29,8 +29,8 @@ class AppTheme {
   static const Color cardBorder = Color(0xFFE2E8F0);
   
   static const Color textPrimary = Color(0xFF0F172A);
-  static const Color textSecondary = Color(0xFF64748B);
-  static const Color textMuted = Color(0xFF94A3B8);
+  static const Color textSecondary = Color(0xFF475569);
+  static const Color textMuted = Color(0xFF64748B);
 
   static ThemeData get lightTheme {
     return ThemeData(
@@ -42,9 +42,39 @@ class AppTheme {
         secondary: accentGreen,
         surface: surfaceWhite,
       ),
-      fontFamily: 'Inter',
+      appBarTheme: const AppBarTheme(
+        backgroundColor: surfaceWhite,
+        foregroundColor: textPrimary,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0.5,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: surfaceWhite,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surfaceWhite,
+        surfaceTintColor: Colors.transparent,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: cardBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: cardBorder),
+        ),
+      ),
       cardTheme: CardThemeData(
         color: surfaceWhite,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),

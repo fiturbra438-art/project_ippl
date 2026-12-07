@@ -106,7 +106,9 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      body: Column(
+      body: SafeArea(
+        top: false,
+        child: Column(
         children: [
           Container(
             width: double.infinity,
@@ -169,7 +171,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                         ),
                       )
                     : ListView.separated(
-                        padding: EdgeInsets.symmetric(horizontal: isMobile ? 16 : 32, vertical: 16),
+                        padding: EdgeInsets.fromLTRB(isMobile ? 16 : 32, 16, isMobile ? 16 : 32, 88),
                         itemCount: provider.daftarPermintaan.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 12),
                         itemBuilder: (context, index) {
@@ -238,18 +240,21 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                                       style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
                                     ),
                                     if (isPending && canApproveRestock)
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
                                         children: [
                                           OutlinedButton(
                                             onPressed: () => _updateStatus(context, p, approve: false),
                                             style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
                                             child: const Text('Tolak'),
                                           ),
-                                          const SizedBox(width: 8),
                                           ElevatedButton.icon(
                                             onPressed: () => _updateStatus(context, p, approve: true),
-                                            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.accentGreen),
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: AppTheme.accentGreen,
+                                              foregroundColor: Colors.white,
+                                            ),
                                             icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
                                             label: const Text('Setujui & Tambah Stok'),
                                           ),
@@ -276,6 +281,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                       ),
           ),
         ],
+      ),
       ),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: AppTheme.primaryBlue,
@@ -374,101 +380,109 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
           );
 
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: const Text('Form Pengajuan Tambahan Stok', style: TextStyle(fontWeight: FontWeight.bold)),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (unitList.length > 1) ...[
-                    DropdownButtonFormField<int>(
-                      key: ValueKey('unit_req_$selectedUnitId'),
-                      initialValue: selectedUnitId,
-                      decoration: const InputDecoration(
-                        labelText: 'Unit Usaha',
-                        border: OutlineInputBorder(),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (unitList.length > 1) ...[
+                        DropdownButtonFormField<int>(
+                          key: ValueKey('unit_req_$selectedUnitId'),
+                          isExpanded: true,
+                          initialValue: selectedUnitId,
+                          decoration: const InputDecoration(
+                            labelText: 'Unit Usaha',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: unitList
+                              .map(
+                                (u) => DropdownMenuItem<int>(
+                                  value: u.id,
+                                  child: Text(u.nama, overflow: TextOverflow.ellipsis),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: isSubmitting
+                              ? null
+                              : (val) async {
+                                  if (val == null || val == selectedUnitId) return;
+                                  setDialogState(() {
+                                    selectedUnitId = val;
+                                    selectedProdukId = null;
+                                  });
+                                  if (produkForUnit(val).isEmpty) {
+                                    await produkProv.fetchProdukFromApi(unitId: val);
+                                    if (dialogCtx.mounted) setDialogState(() {});
+                                  }
+                                },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (currentProdukList.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF3C7),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'Belum ada produk fisik/rental di unit ini (item bertipe Jasa tidak memerlukan stok).',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
+                          ),
+                        )
+                      else
+                        DropdownButtonFormField<int>(
+                          key: ValueKey('prod_req_${selectedUnitId}_$selectedProdukId'),
+                          isExpanded: true,
+                          initialValue: selectedProdukId,
+                          decoration: const InputDecoration(
+                            labelText: 'Pilih Produk (Barang / Rental)',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: currentProdukList
+                              .map(
+                                (p) => DropdownMenuItem<int>(
+                                  value: p.id,
+                                  child: Text(
+                                    '${p.nama} (${p.sku}) • Stok: ${p.stok}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: isSubmitting
+                              ? null
+                              : (val) {
+                                  if (val != null) setDialogState(() => selectedProdukId = val);
+                                },
+                        ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: qtyCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Jumlah Tambahan yang Diminta *',
+                          hintText: 'Contoh: 20',
+                          border: OutlineInputBorder(),
+                        ),
                       ),
-                      items: unitList
-                          .map(
-                            (u) => DropdownMenuItem<int>(
-                              value: u.id,
-                              child: Text(u.nama, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: isSubmitting
-                          ? null
-                          : (val) async {
-                              if (val == null || val == selectedUnitId) return;
-                              setDialogState(() {
-                                selectedUnitId = val;
-                                selectedProdukId = null;
-                              });
-                              if (produkForUnit(val).isEmpty) {
-                                await produkProv.fetchProdukFromApi(unitId: val);
-                                if (dialogCtx.mounted) setDialogState(() {});
-                              }
-                            },
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  if (currentProdukList.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF3C7),
-                        borderRadius: BorderRadius.circular(8),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: alasanCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Alasan Permintaan (lonjakan pembeli, dll)',
+                          border: OutlineInputBorder(),
+                        ),
                       ),
-                      child: const Text(
-                        'Belum ada produk fisik/rental di unit ini (item bertipe Jasa tidak memerlukan stok).',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
-                      ),
-                    )
-                  else
-                    DropdownButtonFormField<int>(
-                      key: ValueKey('prod_req_${selectedUnitId}_$selectedProdukId'),
-                      initialValue: selectedProdukId,
-                      decoration: const InputDecoration(
-                        labelText: 'Pilih Produk (Barang / Rental)',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: currentProdukList
-                          .map(
-                            (p) => DropdownMenuItem<int>(
-                              value: p.id,
-                              child: Text(
-                                '${p.nama} (${p.sku}) • Stok: ${p.stok}',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: isSubmitting
-                          ? null
-                          : (val) {
-                              if (val != null) setDialogState(() => selectedProdukId = val);
-                            },
-                    ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: qtyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Jumlah Tambahan yang Diminta *',
-                      hintText: 'Contoh: 20',
-                      border: OutlineInputBorder(),
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: alasanCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Alasan Permintaan (lonjakan pembeli, dll)',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
             actions: [
