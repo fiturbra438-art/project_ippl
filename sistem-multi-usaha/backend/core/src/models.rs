@@ -6,9 +6,8 @@ pub enum PeranPengguna {
     Owner,
     Manager,
     Kasir,
-    #[serde(alias = "admingudang")]
-    AdminGudang,
-    Auditor,
+    #[serde(alias = "admin_gudang", alias = "admingudang", alias = "kepalagudang")]
+    KepalaGudang,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,7 +27,7 @@ pub struct KaryawanAccount {
     #[serde(skip_serializing)]
     #[allow(dead_code)]
     pub password_hash: String,
-    pub peran: PeranPengguna,     // manager, kasir, admin_gudang, auditor
+    pub peran: PeranPengguna,     // manager, kasir, kepala_gudang
     pub unit_akses_ids: Vec<i64>, // Unit mana saja yang boleh diakses karyawan ini
     pub is_active: bool,
 }
@@ -37,7 +36,7 @@ pub struct KaryawanAccount {
 pub struct Claims {
     pub sub: String, // email
     pub user_id: i64,
-    pub role: String,         // owner / manager / kasir / admin_gudang / auditor
+    pub role: String,         // owner / manager / kasir / kepala_gudang
     pub owner_id: i64,        // id bisnis induk
     pub tier: Option<String>, // free / pro / enterprise (khusus owner)
     pub exp: usize,

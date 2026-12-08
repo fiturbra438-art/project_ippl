@@ -46,12 +46,11 @@ class _PosScreenState extends State<PosScreen> {
     if (!mounted) return;
 
     final currentUser = auth.currentUser;
-    final isOwnerOrAuditor = currentUser?.role == UserRole.owner ||
-        currentUser?.role == UserRole.auditor;
+    final isOwner = currentUser?.role == UserRole.owner;
     final posUnits = usahaProv
         .getDaftarUsahaForUser(
           currentUser?.unitAksesIds ?? const <int>[],
-          isOwnerOrAuditor,
+          isOwner,
         )
         .where((u) => u.hasPos)
         .toList();
@@ -92,12 +91,10 @@ class _PosScreenState extends State<PosScreen> {
           builder: (context) {
             final usahaProv = context.watch<UsahaProvider>();
             final currentUser = auth.currentUser;
-            final isOwnerOrAuditor =
-                currentUser?.role == UserRole.owner ||
-                currentUser?.role == UserRole.auditor;
+            final isOwner = currentUser?.role == UserRole.owner;
             final unitAkses = currentUser?.unitAksesIds ?? const <int>[];
             final posUnits = usahaProv
-                .getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor)
+                .getDaftarUsahaForUser(unitAkses, isOwner)
                 .where((u) => u.hasPos)
                 .toList();
             final safeValue = posUnits.any((u) => u.id == pos.activeUnitId)

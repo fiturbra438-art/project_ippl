@@ -48,7 +48,7 @@ class _LoginScreenState extends State<LoginScreen> {
       case UserRole.kasir:
         AppNavigator.pushReplacementFullscreen(context, const PosScreen());
         break;
-      case UserRole.adminGudang:
+      case UserRole.kepalaGudang:
         AppNavigator.pushReplacementFullscreen(context, const GudangScreen());
         break;
       default:

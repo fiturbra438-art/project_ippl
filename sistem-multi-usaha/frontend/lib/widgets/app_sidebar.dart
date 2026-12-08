@@ -114,19 +114,19 @@ class AppSidebar extends StatelessWidget {
                       _navigateWithoutAnimation(context, 'pos', const PosScreen());
                     }
                   }),
-                if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager)
+                if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager)
                   _buildItem(context, 'Gudang & Transfer', Icons.warehouse_rounded, activeRoute == 'gudang', () {
                     if (activeRoute != 'gudang') {
                       _navigateWithoutAnimation(context, 'gudang', const GudangScreen());
                     }
                   }),
-                if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager)
+                if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager)
                   _buildItem(context, 'Katalog Produk', Icons.inventory_2_rounded, activeRoute == 'produk', () {
                     if (activeRoute != 'produk') {
                       _navigateWithoutAnimation(context, 'produk', const ProdukScreen());
                     }
                   }),
-                if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang)
+                if (role == UserRole.owner || role == UserRole.manager || role == UserRole.kepalaGudang)
                   _buildItem(
                     context,
                     'Permintaan Stok',
@@ -145,7 +145,7 @@ class AppSidebar extends StatelessWidget {
                       _navigateWithoutAnimation(context, 'transaksi', const TransaksiScreen());
                     }
                   }),
-                if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor)
+                if (role == UserRole.owner || role == UserRole.manager)
                   _buildItem(context, 'Laporan Keuangan', Icons.assessment_rounded, activeRoute == 'laporan', () {
                     if (activeRoute != 'laporan') {
                       _navigateWithoutAnimation(context, 'laporan', const LaporanScreen());

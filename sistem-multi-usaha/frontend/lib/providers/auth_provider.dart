@@ -98,8 +98,8 @@ class AuthProvider extends ChangeNotifier {
         final peranStr = data['peran'] as String? ?? 'kasir';
         final roleEnum = matchRoleFromString(peranStr);
 
-        // Platform Guard: Pada Web, izinkan Owner, Manager, dan Admin Gudang
-        if (kIsWeb && roleEnum != UserRole.manager && roleEnum != UserRole.owner && roleEnum != UserRole.adminGudang) {
+        // Platform Guard: Pada Web, izinkan Owner, Manager, dan Kepala Gudang
+        if (kIsWeb && roleEnum != UserRole.manager && roleEnum != UserRole.owner && roleEnum != UserRole.kepalaGudang) {
           ApiService.authToken = null;
           await TokenStorage.store.clear();
           _lastError = 'Akses Web tidak diizinkan untuk peran ini.';
@@ -148,10 +148,9 @@ class AuthProvider extends ChangeNotifier {
         return UserRole.owner;
       case 'manager':
         return UserRole.manager;
+      case 'kepala_gudang':
       case 'admin_gudang':
-        return UserRole.adminGudang;
-      case 'auditor':
-        return UserRole.auditor;
+        return UserRole.kepalaGudang;
       default:
         return UserRole.kasir;
     }
@@ -251,11 +250,8 @@ class AuthProvider extends ChangeNotifier {
       case UserRole.manager:
         roleStr = 'manager';
         break;
-      case UserRole.adminGudang:
-        roleStr = 'admin_gudang';
-        break;
-      case UserRole.auditor:
-        roleStr = 'auditor';
+      case UserRole.kepalaGudang:
+        roleStr = 'kepala_gudang';
         break;
       default:
         roleStr = 'kasir';
@@ -343,7 +339,7 @@ class AuthProvider extends ChangeNotifier {
       if (kIsWeb &&
           peran != UserRole.manager &&
           peran != UserRole.owner &&
-          peran != UserRole.adminGudang) {
+          peran != UserRole.kepalaGudang) {
         ApiService.authToken = null;
         await TokenStorage.store.clear();
         SessionRouteStorage.clear();
@@ -417,7 +413,7 @@ class AuthProvider extends ChangeNotifier {
       'unit_akses_ids': unitAksesIds,
     };
     if (!isManager) {
-      payload['peran'] = role.name == 'adminGudang' ? 'admin_gudang' : role.name;
+      payload['peran'] = role == UserRole.kepalaGudang ? 'kepala_gudang' : role.name;
       payload['is_active'] = isAktif;
     }
     final res = await _put('/karyawan/$id', payload);

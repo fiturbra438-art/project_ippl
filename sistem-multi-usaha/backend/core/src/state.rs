@@ -137,6 +137,11 @@ impl AppState {
         sqlx::query("ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'diterima'")
             .execute(&pool)
             .await.expect("Migrasi database gagal");
+        // Migrasi nama role lama admin_gudang -> kepala_gudang
+        sqlx::query("UPDATE users SET role = 'kepala_gudang' WHERE role = 'admin_gudang'")
+            .execute(&pool)
+            .await
+            .expect("Migrasi role kepala_gudang gagal");
         sqlx::query("ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS waktu_terima TIMESTAMP")
             .execute(&pool)
             .await

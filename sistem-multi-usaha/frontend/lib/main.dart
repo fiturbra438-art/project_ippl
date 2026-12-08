@@ -117,7 +117,7 @@ class _AppEntryWrapper extends StatelessWidget {
 Widget resolveInitialScreenForRole(UserRole role, String? savedRoute) {
   switch (savedRoute) {
     case 'usaha':
-      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor) {
+      if (role == UserRole.owner || role == UserRole.manager) {
         return const UsahaScreen();
       }
       break;
@@ -127,17 +127,17 @@ Widget resolveInitialScreenForRole(UserRole role, String? savedRoute) {
       }
       break;
     case 'gudang':
-      if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager) {
+      if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager) {
         return const GudangScreen();
       }
       break;
     case 'produk':
-      if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager) {
+      if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager) {
         return const ProdukScreen();
       }
       break;
     case 'permintaan_stok':
-      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang) {
+      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.kepalaGudang) {
         return const PermintaanStokScreen();
       }
       break;
@@ -147,7 +147,7 @@ Widget resolveInitialScreenForRole(UserRole role, String? savedRoute) {
       }
       break;
     case 'laporan':
-      if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor) {
+      if (role == UserRole.owner || role == UserRole.manager) {
         return const LaporanScreen();
       }
       break;
@@ -173,7 +173,7 @@ Widget resolveInitialScreenForRole(UserRole role, String? savedRoute) {
       return const ManagerDashboardScreen();
     case UserRole.kasir:
       return const PosScreen();
-    case UserRole.adminGudang:
+    case UserRole.kepalaGudang:
       return const GudangScreen();
     default:
       return const DashboardScreen();

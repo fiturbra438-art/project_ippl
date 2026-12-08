@@ -31,8 +31,8 @@ class _StubUsahaProvider extends UsahaProvider {
 
   @override
   List<UsahaModel> getDaftarUsahaForUser(
-      List<int> unitAksesIds, bool isOwnerOrAuditor) {
-    if (isOwnerOrAuditor) return _units;
+      List<int> unitAksesIds, bool isOwner) {
+    if (isOwner) return _units;
     if (unitAksesIds.isEmpty) return const [];
     return _units.where((u) => unitAksesIds.contains(u.id)).toList();
   }

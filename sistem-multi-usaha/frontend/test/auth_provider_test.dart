@@ -77,7 +77,7 @@ void main() {
     final ok = await provider.updatePenggunaAkses(
       id: 7,
       nama: 'Tidak Tersimpan',
-      role: UserRole.auditor,
+      role: UserRole.kepalaGudang,
       unitAksesIds: [9],
       isAktif: false,
     );

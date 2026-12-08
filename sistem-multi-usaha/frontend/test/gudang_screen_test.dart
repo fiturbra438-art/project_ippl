@@ -33,8 +33,8 @@ class _StubUsahaProvider extends UsahaProvider {
 
   @override
   List<UsahaModel> getDaftarUsahaForUser(
-      List<int> unitAksesIds, bool isOwnerOrAuditor) {
-    if (isOwnerOrAuditor) return _units;
+      List<int> unitAksesIds, bool isOwner) {
+    if (isOwner) return _units;
     if (unitAksesIds.isEmpty) return const [];
     return _units.where((u) => unitAksesIds.contains(u.id)).toList();
   }
@@ -90,7 +90,7 @@ class _StubGudangProvider extends GudangProvider {
 }
 
 void main() {
-  testWidgets('GudangScreen untuk admin_gudang auto-load unit, tampil dropdown, dan FAB sinkron saat pindah tab',
+  testWidgets('GudangScreen untuk kepala_gudang auto-load unit, tampil dropdown, dan FAB sinkron saat pindah tab',
       (tester) async {
     TokenStorage.store = _MemStore()..token = 'tok-g';
     final auth = AuthProvider(
@@ -100,7 +100,7 @@ void main() {
           'id': 9,
           'nama': 'Budi Gudang',
           'email': 'gudang@test.local',
-          'peran': 'admin_gudang',
+          'peran': 'kepala_gudang',
           'owner_id': 1,
           'unit_akses_ids': [5, 6],
         },

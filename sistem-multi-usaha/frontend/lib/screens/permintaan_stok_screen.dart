@@ -46,7 +46,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
   }
 
   void _navigateBack(BuildContext context, UserRole role) {
-    if (role == UserRole.adminGudang) {
+    if (role == UserRole.kepalaGudang) {
       AppNavigator.backToDashboard(context, const GudangScreen());
     } else if (role == UserRole.manager) {
       AppNavigator.backToDashboard(context, const ManagerDashboardScreen());
@@ -61,7 +61,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
     final auth = context.watch<AuthProvider>();
     final provider = context.watch<PermintaanStokProvider>();
     final role = auth.currentUser?.role ?? UserRole.owner;
-    final canApproveRestock = role == UserRole.owner || role == UserRole.adminGudang;
+    final canApproveRestock = role == UserRole.owner || role == UserRole.kepalaGudang;
     final dateFormat = DateFormat('dd MMM yyyy, HH:mm');
 
     return Scaffold(
@@ -133,7 +133,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                   child: Text(
                     canApproveRestock
                         ? 'Otoritas ${role.label}: Saat Anda klik "Setujui Restok", stok produk di unit tujuan akan otomatis bertambah & tercatat di riwayat mutasi masuk.'
-                        : 'Pengajuan Anda langsung diteruskan ke Owner & Admin Gudang. Stok otomatis bertambah setelah permintaan disetujui.',
+                        : 'Pengajuan Anda langsung diteruskan ke Owner & Kepala Gudang. Stok otomatis bertambah setelah permintaan disetujui.',
                     style: TextStyle(
                       fontSize: 12,
                       color: canApproveRestock ? AppTheme.primaryBlue : AppTheme.textSecondary,
@@ -162,7 +162,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                               ),
                               const SizedBox(height: 6),
                               const Text(
-                                'Klik tombol "+ Ajukan Permintaan Stok" untuk meminta restok barang ke Owner / Admin Gudang.',
+                                'Klik tombol "+ Ajukan Permintaan Stok" untuk meminta restok barang ke Owner / Kepala Gudang.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                               ),
@@ -268,7 +268,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                                           borderRadius: BorderRadius.circular(8),
                                         ),
                                         child: const Text(
-                                          'Menunggu persetujuan Owner / Admin Gudang',
+                                          'Menunggu persetujuan Owner / Kepala Gudang',
                                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
                                         ),
                                       ),
@@ -527,7 +527,7 @@ class _PermintaanStokScreenState extends State<PermintaanStokScreen> {
                             backgroundColor: success ? AppTheme.accentGreen : const Color(0xFFDC2626),
                             content: Text(
                               success
-                                  ? (provider.lastMessage ?? 'Permintaan stok berhasil dikirim ke Owner & Admin Gudang.')
+                                  ? (provider.lastMessage ?? 'Permintaan stok berhasil dikirim ke Owner & Kepala Gudang.')
                                   : (provider.lastError ?? 'Gagal mengirim permintaan stok.'),
                             ),
                           ),

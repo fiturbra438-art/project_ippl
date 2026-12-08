@@ -3266,7 +3266,7 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
     );
 
     // 6. Opsi A (Restok Langsung): permintaan tambah stok -> ditolak self-approve oleh Manager,
-    //    disetujui Admin Gudang -> stok inventories otomatis bertambah + anti double-approve (409),
+    //    disetujui Kepala Gudang -> stok inventories otomatis bertambah + anti double-approve (409),
     //    dan item jasa tidak bisa diajukan restok (400)
     let restock_prod_id = h
         .create_product_with_stock(owner, u1, "RST-01", "Susu UHT 1L", 14_000, 20_000, 5)
@@ -3274,14 +3274,31 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
     let gudang_id = h
         .create_employee(
             owner,
-            "Admin Gudang P3",
+            "Kepala Gudang P3",
             "gudang.p3@test.local",
             "PasswordKuat123!",
-            "admin_gudang",
+            "kepala_gudang",
             &[u1],
         )
         .await;
-    let t_gudang = h.token_for("gudang.p3@test.local", gudang_id, "admin_gudang", owner);
+    let t_gudang = h.token_for("gudang.p3@test.local", gudang_id, "kepala_gudang", owner);
+
+    // Pendaftaran karyawan dengan role auditor yang sudah dihapus harus ditolak (422)
+    let bad_role = h
+        .client
+        .post(format!("{}/api/karyawan", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "nama": "Eks Auditor",
+            "email": "ex.auditor@test.local",
+            "password": "PasswordKuat123!",
+            "peran": "auditor",
+            "unit_akses_ids": [u1]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(bad_role.status().is_client_error());
 
     // Jasa tidak boleh diajukan permintaan stok
     let jasa_req = h
@@ -3331,7 +3348,7 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
         .unwrap();
     assert_eq!(self_approve.status(), StatusCode::FORBIDDEN);
 
-    // Admin Gudang menyetujui -> stok otomatis bertambah dari 5 menjadi 20
+    // Kepala Gudang menyetujui -> stok otomatis bertambah dari 5 menjadi 20
     let approve_req = h
         .client
         .patch(format!("{}/api/gudang/permintaan/{req_id}/status", h.base_url))
@@ -3343,7 +3360,7 @@ async fn test_17_phase3_view_trigger_opname_and_manager_unit() {
     assert_eq!(approve_req.status(), StatusCode::OK);
     let approve_json: Value = approve_req.json().await.unwrap();
     assert_eq!(approve_json["data"]["status"], "disetujui");
-    assert_eq!(approve_json["data"]["diproses_oleh"], "Admin Gudang P3");
+    assert_eq!(approve_json["data"]["diproses_oleh"], "Kepala Gudang P3");
     assert_eq!(h.get_stock(u1, restock_prod_id).await, (20, 0));
 
     // Percobaan approve ulang harus ditolak 409 Conflict dan stok tetap 20 (anti double-restock)

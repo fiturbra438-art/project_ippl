@@ -59,7 +59,7 @@ fn transfer_stock_available(stock: i32, reserved: i32, requested: i32) -> bool {
 }
 
 fn transfer_role_allowed(role: &str) -> bool {
-    ["owner", "manager", "admin_gudang"].contains(&role)
+    ["owner", "manager", "kepala_gudang"].contains(&role)
 }
 
 // ==================== 1. PERMINTAAN STOK ====================
@@ -96,7 +96,7 @@ fn map_status_permintaan(raw: &str) -> StatusPermintaanStok {
 }
 
 fn restock_approval_role_allowed(role: &str) -> bool {
-    ["owner", "admin_gudang"].contains(&role)
+    ["owner", "kepala_gudang"].contains(&role)
 }
 
 pub async fn list_permintaan_stok(
@@ -182,7 +182,7 @@ pub async fn create_permintaan_stok(
     claims: Claims,
     Json(payload): Json<CreatePermintaanStokRequest>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "admin_gudang", "kasir"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "kepala_gudang", "kasir"]) {
         return err;
     }
     if payload.jumlah_diminta <= 0 {
@@ -354,7 +354,7 @@ pub async fn create_permintaan_stok(
                 Json(ApiResponse::<PermintaanStokModel> {
                     status: "success".to_string(),
                     message:
-                        "Pengajuan permintaan stok tersimpan permanen dan menunggu persetujuan Owner / Admin Gudang."
+                        "Pengajuan permintaan stok tersimpan permanen dan menunggu persetujuan Owner / Kepala Gudang."
                             .to_string(),
                     data: Some(new_permintaan),
                 }),
@@ -385,7 +385,7 @@ pub async fn update_status_permintaan(
             Json(ApiResponse::<PermintaanStokModel> {
                 status: "error".to_string(),
                 message:
-                    "Hanya Owner atau Admin Gudang yang berwenang menyetujui atau menolak permintaan restok."
+                    "Hanya Owner atau Kepala Gudang yang berwenang menyetujui atau menolak permintaan restok."
                         .to_string(),
                 data: None,
             }),
@@ -793,7 +793,7 @@ pub async fn create_stok_opname(
     Json(payload): Json<CreateStokOpnameRequest>,
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
-    if !["owner", "manager", "admin_gudang"].contains(&claims.role.as_str()) {
+    if !["owner", "manager", "kepala_gudang"].contains(&claims.role.as_str()) {
         return (
             StatusCode::FORBIDDEN,
             Json(ApiResponse::<StokOpnameModel> {
@@ -1114,7 +1114,7 @@ pub async fn list_transfer_units(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
+    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "kepala_gudang"]) {
         return response.into_response();
     }
 
@@ -1156,7 +1156,7 @@ pub async fn list_unit_transfer_products(
     claims: Claims,
     Query(q): Query<TransferQuery>,
 ) -> impl IntoResponse {
-    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
+    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "kepala_gudang"]) {
         return response.into_response();
     }
     let Some(uid) = q.unit_id.filter(|&id| id > 0) else {
@@ -1500,7 +1500,7 @@ pub async fn create_transfer_stok(
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
     let user_id = claims.user_id;
-    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "admin_gudang"]) {
+    if let Err(response) = ensure_roles(&claims, &["owner", "manager", "kepala_gudang"]) {
         return response.into_response();
     }
     // Pemohon transfer wajib memiliki akses ke salah satu pihak:
@@ -2007,7 +2007,7 @@ mod transfer_tests {
     fn transfer_processing_is_restricted_to_approved_roles() {
         assert!(transfer_role_allowed("owner"));
         assert!(transfer_role_allowed("manager"));
-        assert!(transfer_role_allowed("admin_gudang"));
+        assert!(transfer_role_allowed("kepala_gudang"));
         assert!(!transfer_role_allowed("kasir"));
         assert!(!transfer_role_allowed("auditor"));
     }

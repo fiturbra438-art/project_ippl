@@ -83,17 +83,18 @@ void main() {
     expect(store.value, null);
   });
 
-  test('restoreSession auto-selects first accessible unit for admin_gudang', () async {
+  test('restoreSession auto-selects first accessible unit for kepala_gudang', () async {
     final store = _FakeStore()..value = 'token-gudang';
     TokenStorage.store = store;
 
     final provider = AuthProvider(
-      get: (_) async => _me(peran: 'admin_gudang', units: const [12, 15]),
+      get: (_) async => _me(peran: 'kepala_gudang', units: const [12, 15]),
     );
     await provider.restoreSession();
 
     expect(provider.isAuthenticated, true);
-    expect(provider.currentUser?.role, UserRole.adminGudang);
+    expect(provider.currentUser?.role, UserRole.kepalaGudang);
+    expect(provider.currentUser?.role.label, 'Kepala Gudang');
     expect(provider.selectedUnitId, 12);
     expect(provider.sessionEpoch, greaterThan(0));
   });
@@ -108,7 +109,7 @@ void main() {
     expect(resolveInitialScreenForRole(UserRole.manager, 'ai_hub'), isA<ManagerDashboardScreen>());
     expect(resolveInitialScreenForRole(UserRole.manager, 'users'), isA<ManagerDashboardScreen>());
     expect(resolveInitialScreenForRole(UserRole.manager, 'permintaan_stok'), isA<PermintaanStokScreen>());
-    expect(resolveInitialScreenForRole(UserRole.adminGudang, 'laporan'), isA<GudangScreen>());
-    expect(resolveInitialScreenForRole(UserRole.adminGudang, 'permintaan_stok'), isA<PermintaanStokScreen>());
+    expect(resolveInitialScreenForRole(UserRole.kepalaGudang, 'laporan'), isA<GudangScreen>());
+    expect(resolveInitialScreenForRole(UserRole.kepalaGudang, 'permintaan_stok'), isA<PermintaanStokScreen>());
   });
 }

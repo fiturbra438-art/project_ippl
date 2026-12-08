@@ -49,10 +49,9 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
     if (!mounted) return;
 
     final user = auth.currentUser;
-    final isOwnerOrAuditor =
-        user?.role == UserRole.owner || user?.role == UserRole.auditor;
+    final isOwner = user?.role == UserRole.owner;
     final unitAkses = user?.unitAksesIds ?? const <int>[];
-    final accessible = usahaProv.getDaftarUsahaForUser(unitAkses, isOwnerOrAuditor);
+    final accessible = usahaProv.getDaftarUsahaForUser(unitAkses, isOwner);
 
     int? activeUnitId = auth.selectedUnitId;
     if (activeUnitId == null ||
@@ -98,12 +97,11 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
     final auth = context.watch<AuthProvider>();
     final usahaProv = context.watch<UsahaProvider>();
     final user = auth.currentUser;
-    final isAdminGudang = user?.role == UserRole.adminGudang;
-    final isOwnerOrAuditor =
-        user?.role == UserRole.owner || user?.role == UserRole.auditor;
+    final isKepalaGudang = user?.role == UserRole.kepalaGudang;
+    final isOwner = user?.role == UserRole.owner;
     final accessibleUnits = usahaProv.getDaftarUsahaForUser(
       user?.unitAksesIds ?? const <int>[],
-      isOwnerOrAuditor,
+      isOwner,
     );
     final dropdownValue =
         accessibleUnits.any((u) => u.id == auth.selectedUnitId)
@@ -114,7 +112,7 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
       appBar: AppBar(
         backgroundColor: AppTheme.surfaceWhite,
         elevation: 0,
-        leading: isAdminGudang
+        leading: isKepalaGudang
             ? null
             : IconButton(
                 icon: const Icon(Icons.arrow_back, color: AppTheme.textPrimary),
@@ -130,7 +128,7 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
           children: [
             Flexible(
               child: Text(
-                isAdminGudang ? 'Portal Gudang & Logistik' : 'Gudang, Transfer & Stok Opname',
+                isKepalaGudang ? 'Portal Gudang & Logistik' : 'Gudang, Transfer & Stok Opname',
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
               ),
@@ -222,7 +220,7 @@ class _GudangScreenState extends State<GudangScreen> with SingleTickerProviderSt
               icon: const Icon(Icons.upload_file_rounded, size: 18, color: AppTheme.primaryBlue),
               label: const Text('Impor CSV', style: TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold)),
             ),
-          if (isAdminGudang)
+          if (isKepalaGudang)
             IconButton(
               tooltip: 'Keluar / Logout Gudang',
               icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444)),

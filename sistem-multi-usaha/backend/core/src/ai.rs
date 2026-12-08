@@ -89,7 +89,7 @@ pub async fn chat_ai(
     claims: Claims,
     Json(payload): Json<ChatAiRequest>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     let raw_msg = payload
@@ -414,7 +414,7 @@ pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     let rows = sqlx::query_as::<_, (i32, String, chrono::NaiveDateTime)>(
@@ -452,7 +452,7 @@ pub async fn list_messages(
     claims: Claims,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     let owned: Option<i32> =
@@ -942,7 +942,7 @@ pub async fn get_reallocation(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     let rows = sqlx::query_as::<
@@ -1181,7 +1181,7 @@ pub async fn what_if(
     claims: Claims,
     Json(payload): Json<WhatIfPayload>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     if payload.unit_sumber_id == payload.unit_tujuan_id {

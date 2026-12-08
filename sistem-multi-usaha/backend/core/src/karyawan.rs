@@ -99,9 +99,8 @@ pub async fn list_karyawan(
             password_hash: u.4,
             peran: match u.5.as_str() {
                 "manager" => PeranPengguna::Manager,
-                "kasir" => PeranPengguna::Kasir,
-                "admin_gudang" => PeranPengguna::AdminGudang,
-                _ => PeranPengguna::Auditor,
+                "kepala_gudang" | "admin_gudang" => PeranPengguna::KepalaGudang,
+                _ => PeranPengguna::Kasir,
             },
             unit_akses_ids: unit_ids,
             is_active: u.6,
@@ -249,8 +248,7 @@ pub async fn create_karyawan(
     let role_str = match payload.peran {
         PeranPengguna::Manager => "manager",
         PeranPengguna::Kasir => "kasir",
-        PeranPengguna::AdminGudang => "admin_gudang",
-        PeranPengguna::Auditor => "auditor",
+        PeranPengguna::KepalaGudang => "kepala_gudang",
         PeranPengguna::Owner => unreachable!(),
     };
 
@@ -487,9 +485,8 @@ pub async fn update_karyawan(
     if let Some(peran) = &payload.peran {
         let role_str = match peran {
             PeranPengguna::Manager => "manager",
-            PeranPengguna::Kasir => "kasir",
-            PeranPengguna::AdminGudang => "admin_gudang",
-            _ => "auditor",
+            PeranPengguna::KepalaGudang => "kepala_gudang",
+            _ => "kasir",
         };
         if let Err(_) = sqlx::query("UPDATE users SET role = $1 WHERE id = $2 AND owner_id = $3")
             .bind(role_str)
@@ -696,7 +693,7 @@ pub async fn list_audit_logs(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager", "auditor"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
         return err;
     }
     let owner_id = claims.owner_id;

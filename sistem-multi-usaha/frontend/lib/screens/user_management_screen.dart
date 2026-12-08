@@ -115,7 +115,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
 
         // Format nama unit usaha yang diakses
         String aksesLabel;
-        if (u.role == UserRole.owner || u.role == UserRole.auditor) {
+        if (u.role == UserRole.owner) {
           aksesLabel = 'Seluruh Unit Usaha (Akses Penuh Bisnis)';
         } else if (u.unitAksesIds.isEmpty) {
           aksesLabel = 'Belum Ditempatkan ke Unit Usaha';
@@ -158,7 +158,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: u.unitAksesIds.isEmpty && u.role != UserRole.owner && u.role != UserRole.auditor
+                      color: u.unitAksesIds.isEmpty && u.role != UserRole.owner
                           ? const Color(0xFFDC2626)
                           : AppTheme.textPrimary,
                     ),
@@ -376,10 +376,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
         return const Color(0xFFECFDF5);
       case UserRole.kasir:
         return const Color(0xFFFEF3C7);
-      case UserRole.adminGudang:
+      case UserRole.kepalaGudang:
         return const Color(0xFFF3E8FF);
-      case UserRole.auditor:
-        return const Color(0xFFFEE2E2);
     }
   }
 
@@ -391,10 +389,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
         return AppTheme.accentGreen;
       case UserRole.kasir:
         return const Color(0xFFD97706);
-      case UserRole.adminGudang:
+      case UserRole.kepalaGudang:
         return const Color(0xFF7E22CE);
-      case UserRole.auditor:
-        return const Color(0xFFDC2626);
     }
   }
 
@@ -478,7 +474,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
                         border: OutlineInputBorder(),
                         prefixIcon: Icon(Icons.badge_rounded, color: AppTheme.primaryBlue),
                       ),
-                      items: [UserRole.manager, UserRole.kasir, UserRole.adminGudang, UserRole.auditor]
+                      items: [UserRole.manager, UserRole.kasir, UserRole.kepalaGudang]
                           .map((r) => DropdownMenuItem(value: r, child: Text(r.label, overflow: TextOverflow.ellipsis)))
                           .toList(),
                       onChanged: (val) {
@@ -565,8 +561,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> with Single
           !isManager,
         );
     final availableRoles = isManager
-        ? const [UserRole.kasir, UserRole.adminGudang, UserRole.auditor]
-        : const [UserRole.manager, UserRole.kasir, UserRole.adminGudang, UserRole.auditor];
+        ? const [UserRole.kasir, UserRole.kepalaGudang]
+        : const [UserRole.manager, UserRole.kasir, UserRole.kepalaGudang];
     UserRole selectedRole = UserRole.kasir;
     final List<int> selectedUnitIds =
         daftarUsaha.isNotEmpty ? <int>[daftarUsaha.first.id] : <int>[];

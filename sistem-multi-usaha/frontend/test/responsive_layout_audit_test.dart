@@ -62,7 +62,7 @@ class _StubUsahaProvider extends UsahaProvider {
   @override
   List<UsahaModel> get daftarUsaha => _items;
   @override
-  List<UsahaModel> getDaftarUsahaForUser(List<int> unitAksesIds, bool isOwnerOrAuditor) => _items;
+  List<UsahaModel> getDaftarUsahaForUser(List<int> unitAksesIds, bool isOwner) => _items;
   @override
   Future<void> fetchUsahaFromApi() async {}
 }

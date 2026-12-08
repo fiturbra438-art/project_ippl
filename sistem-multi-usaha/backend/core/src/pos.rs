@@ -811,7 +811,7 @@ pub async fn list_transaksi(
         }
     }
     let scoped_ids =
-        if query.unit_id.is_none() && !["owner", "auditor"].contains(&claims.role.as_str()) {
+        if query.unit_id.is_none() && claims.role != "owner" {
             match accessible_unit_ids(&state, &claims).await {
                 Ok(ids) => Some(ids),
                 Err(err) => return err,
@@ -1939,7 +1939,7 @@ pub async fn list_active_orders(
         }
     }
     let scoped_ids =
-        if query.unit_id.is_none() && !["owner", "auditor"].contains(&claims.role.as_str()) {
+        if query.unit_id.is_none() && claims.role != "owner" {
             match accessible_unit_ids(&state, &claims).await {
                 Ok(ids) => Some(ids),
                 Err(err) => return err,

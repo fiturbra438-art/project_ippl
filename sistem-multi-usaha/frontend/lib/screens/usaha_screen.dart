@@ -187,11 +187,11 @@ class UsahaScreen extends StatelessWidget {
     final currency = NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
 
     final currentUser = auth.currentUser;
-    final bool isOwnerOrAuditor = currentUser?.role == UserRole.owner || currentUser?.role == UserRole.auditor;
+    final bool isOwner = currentUser?.role == UserRole.owner;
     final List<int> unitAksesIds = currentUser?.unitAksesIds ?? [];
 
     // Filter unit usaha berdasarkan penempatan wewenang oleh Owner
-    final displayList = provider.getDaftarUsahaForUser(unitAksesIds, isOwnerOrAuditor);
+    final displayList = provider.getDaftarUsahaForUser(unitAksesIds, isOwner);
 
     if (displayList.isEmpty) {
       return Center(
@@ -209,20 +209,20 @@ class UsahaScreen extends StatelessWidget {
               const Icon(Icons.storefront_outlined, size: 56, color: AppTheme.primaryBlue),
               const SizedBox(height: 16),
               Text(
-                isOwnerOrAuditor
+                isOwner
                     ? 'Belum Ada Unit Usaha Terdaftar'
                     : 'Akses Unit Usaha Belum Diberikan',
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
               ),
               const SizedBox(height: 6),
               Text(
-                isOwnerOrAuditor
+                isOwner
                     ? 'Klik tombol "Tambah Unit Usaha" di atas untuk mendaftarkan cabang baru, kafe, retail, atau gudang Anda.'
                     : 'Hubungi Owner bisnis untuk menambahkan penempatan akun Anda ke cabang unit usaha yang dikelola.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
               ),
-              if (isOwnerOrAuditor) ...[
+              if (isOwner) ...[
                 const SizedBox(height: 18),
                 ElevatedButton.icon(
                   onPressed: () => _showTambahUsahaDialog(context),

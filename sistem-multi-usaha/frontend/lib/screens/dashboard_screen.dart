@@ -52,14 +52,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return const LoginScreen();
     }
 
-    // 2. Guard Peran (Role Isolation): Jika manajer, kasir, atau admin gudang mencoba membuka DashboardScreen,
+    // 2. Guard Peran (Role Isolation): Jika manajer, kasir, atau kepala gudang mencoba membuka DashboardScreen,
     // langsung alihkan ke layar operasional yang sesuai secara otomatis.
     final role = auth.currentUser?.role ?? UserRole.owner;
     if (role == UserRole.manager) {
       return const ManagerDashboardScreen();
     } else if (role == UserRole.kasir) {
       return const PosScreen();
-    } else if (role == UserRole.adminGudang) {
+    } else if (role == UserRole.kepalaGudang) {
       return const GudangScreen();
     }
 
@@ -257,11 +257,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _buildActionChip(context, Icons.point_of_sale_rounded, 'Buka Mesin Kasir (POS)', () {
             AppNavigator.pushFullscreen(context, const PosScreen());
           }),
-        if (role == UserRole.owner || role == UserRole.adminGudang)
+        if (role == UserRole.owner || role == UserRole.kepalaGudang)
           _buildActionChip(context, Icons.warehouse_rounded, 'Transfer & Opname Gudang', () {
             AppNavigator.pushFullscreen(context, const GudangScreen());
           }),
-        if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang)
+        if (role == UserRole.owner || role == UserRole.manager || role == UserRole.kepalaGudang)
           Builder(
             builder: (ctx) {
               final pending = Provider.of<PermintaanStokProvider?>(ctx)?.pendingCount ?? 0;
@@ -275,7 +275,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _buildActionChip(context, Icons.auto_awesome_rounded, 'AI Intelligence Suite', () {
             AppNavigator.pushFullscreen(context, const AiHubScreen());
           }),
-        if (role == UserRole.owner || role == UserRole.auditor)
+        if (role == UserRole.owner)
           _buildActionChip(context, Icons.manage_accounts_rounded, 'Kelola Pengguna & Audit', () {
             AppNavigator.pushFullscreen(context, const UserManagementScreen());
           }),

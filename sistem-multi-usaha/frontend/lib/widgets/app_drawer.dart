@@ -125,7 +125,7 @@ class AppMobileDrawer extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 children: [
-                  if (role == UserRole.owner || role == UserRole.auditor)
+                  if (role == UserRole.owner)
                     _buildTile(
                       context,
                       route: 'dashboard',
@@ -141,7 +141,7 @@ class AppMobileDrawer extends StatelessWidget {
                       label: 'Operasional Cabang',
                       onTap: () => _openRoute(context, 'dashboard', const ManagerDashboardScreen()),
                     ),
-                  if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor)
+                  if (role == UserRole.owner || role == UserRole.manager)
                     _buildTile(
                       context,
                       route: 'usaha',
@@ -157,7 +157,7 @@ class AppMobileDrawer extends StatelessWidget {
                       label: 'Kasir POS',
                       onTap: () => _openRoute(context, 'pos', const PosScreen()),
                     ),
-                  if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager)
+                  if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager)
                     _buildTile(
                       context,
                       route: 'gudang',
@@ -165,7 +165,7 @@ class AppMobileDrawer extends StatelessWidget {
                       label: 'Gudang & Transfer',
                       onTap: () => _openRoute(context, 'gudang', const GudangScreen()),
                     ),
-                  if (role == UserRole.owner || role == UserRole.adminGudang || role == UserRole.manager)
+                  if (role == UserRole.owner || role == UserRole.kepalaGudang || role == UserRole.manager)
                     _buildTile(
                       context,
                       route: 'produk',
@@ -173,7 +173,7 @@ class AppMobileDrawer extends StatelessWidget {
                       label: 'Katalog Produk',
                       onTap: () => _openRoute(context, 'produk', const ProdukScreen()),
                     ),
-                  if (role == UserRole.owner || role == UserRole.manager || role == UserRole.adminGudang)
+                  if (role == UserRole.owner || role == UserRole.manager || role == UserRole.kepalaGudang)
                     _buildTile(
                       context,
                       route: 'permintaan_stok',
@@ -190,7 +190,7 @@ class AppMobileDrawer extends StatelessWidget {
                       label: 'Transaksi Kas',
                       onTap: () => _openRoute(context, 'transaksi', const TransaksiScreen()),
                     ),
-                  if (role == UserRole.owner || role == UserRole.manager || role == UserRole.auditor)
+                  if (role == UserRole.owner || role == UserRole.manager)
                     _buildTile(
                       context,
                       route: 'laporan',

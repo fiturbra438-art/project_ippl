@@ -2,8 +2,7 @@ enum UserRole {
   owner,
   manager,
   kasir,
-  adminGudang,
-  auditor,
+  kepalaGudang,
 }
 
 extension UserRoleExt on UserRole {
@@ -15,10 +14,8 @@ extension UserRoleExt on UserRole {
         return 'Manager';
       case UserRole.kasir:
         return 'Kasir';
-      case UserRole.adminGudang:
-        return 'Admin Gudang';
-      case UserRole.auditor:
-        return 'Auditor';
+      case UserRole.kepalaGudang:
+        return 'Kepala Gudang';
     }
   }
 }
@@ -28,7 +25,7 @@ class UserModel {
   final String nama;
   final String email;
   final UserRole role;
-  final List<int> unitAksesIds; // ID unit yang boleh diakses, empty = semua unit (owner/auditor)
+  final List<int> unitAksesIds; // ID unit yang boleh diakses, empty = semua unit (owner)
   final bool isAktif;
   final bool is2FAAktif;
 

@@ -1036,7 +1036,7 @@ pub async fn adjust_stok(
     Path(id): Path<i64>,
     Json(payload): Json<AdjustStokRequest>,
 ) -> impl IntoResponse {
-    if !["owner", "manager", "admin_gudang"].contains(&claims.role.as_str()) {
+    if !["owner", "manager", "kepala_gudang"].contains(&claims.role.as_str()) {
         return (
             StatusCode::FORBIDDEN,
             Json(ApiResponse::<()> {

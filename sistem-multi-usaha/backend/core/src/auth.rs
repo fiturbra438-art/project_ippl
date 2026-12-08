@@ -214,8 +214,16 @@ pub async fn validate_claims(state: &AppState, mut claims: Claims) -> Result<Cla
     if owner_id != claims.owner_id {
         return Err(access_error(StatusCode::UNAUTHORIZED));
     }
+    let normalized_role = if role == "admin_gudang" {
+        "kepala_gudang".to_string()
+    } else {
+        role
+    };
+    if normalized_role == "auditor" {
+        return Err(access_error(StatusCode::FORBIDDEN));
+    }
     claims.sub = email;
-    claims.role = role;
+    claims.role = normalized_role;
     claims.tier = tier;
     Ok(claims)
 }
@@ -1332,13 +1340,35 @@ pub async fn login_karyawan(
         );
     }
 
-    // Platform guard: Web hanya untuk Owner, Manager, dan Admin Gudang
-    if client_platform == "web" && karyawan.5 != "manager" && karyawan.5 != "admin_gudang" {
+    let normalized_role = if karyawan.5 == "admin_gudang" {
+        "kepala_gudang"
+    } else {
+        karyawan.5.as_str()
+    };
+
+    let role_enum = match normalized_role {
+        "manager" => crate::models::PeranPengguna::Manager,
+        "kasir" => crate::models::PeranPengguna::Kasir,
+        "kepala_gudang" => crate::models::PeranPengguna::KepalaGudang,
+        _ => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse::<KaryawanAuthResponse> {
+                    status: "error".to_string(),
+                    message: "Peran akun ini sudah tidak aktif atau tidak didukung.".to_string(),
+                    data: None,
+                }),
+            );
+        }
+    };
+
+    // Platform guard: Web hanya untuk Owner, Manager, dan Kepala Gudang
+    if client_platform == "web" && normalized_role != "manager" && normalized_role != "kepala_gudang" {
         return (
             StatusCode::FORBIDDEN,
             Json(ApiResponse::<KaryawanAuthResponse> {
                 status: "error".to_string(),
-                message: "Portal Web dikhususkan untuk Manajemen (Owner, Manajer, Admin Gudang). Staf Kasir silakan login melalui Aplikasi Desktop atau POS.".to_string(),
+                message: "Portal Web dikhususkan untuk Manajemen (Owner, Manajer, Kepala Gudang). Staf Kasir silakan login melalui Aplikasi Desktop atau POS.".to_string(),
                 data: None,
             }),
         );
@@ -1367,13 +1397,6 @@ pub async fn login_karyawan(
         }
     }
 
-    let role_enum = match karyawan.5.as_str() {
-        "manager" => crate::models::PeranPengguna::Manager,
-        "kasir" => crate::models::PeranPengguna::Kasir,
-        "admin_gudang" => crate::models::PeranPengguna::AdminGudang,
-        _ => crate::models::PeranPengguna::Auditor,
-    };
-
     let target_owner_id = match karyawan.1 {
         Some(oid) => oid as i64,
         None => {
@@ -1392,7 +1415,7 @@ pub async fn login_karyawan(
     let token = match generate_token(
         &karyawan.3,
         karyawan.0 as i64,
-        &karyawan.5,
+        normalized_role,
         target_owner_id,
         None,
         &state.jwt_secret,

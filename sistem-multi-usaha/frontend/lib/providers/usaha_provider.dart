@@ -62,11 +62,11 @@ class UsahaProvider extends ChangeNotifier {
     }).toList();
   }
 
-  // Filter unit yang hanya diizinkan untuk akun karyawan tertentu (Owner & Auditor bisa akses semua).
+  // Filter unit yang hanya diizinkan untuk akun karyawan tertentu (Owner bisa akses semua).
   // Membaca `_daftarUsaha` mentah agar query pencarian di UsahaScreen tidak memotong KPI/dropdown layar lain,
   // serta tidak lagi membocorkan semua unit ketika karyawan belum ditugaskan (`unitAksesIds.isEmpty`).
-  List<UsahaModel> getDaftarUsahaForUser(List<int> unitAksesIds, bool isOwnerOrAuditor) {
-    if (isOwnerOrAuditor) {
+  List<UsahaModel> getDaftarUsahaForUser(List<int> unitAksesIds, bool isOwner) {
+    if (isOwner) {
       return List<UsahaModel>.unmodifiable(_daftarUsaha);
     }
     if (unitAksesIds.isEmpty) {

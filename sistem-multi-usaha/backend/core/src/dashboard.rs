@@ -74,7 +74,7 @@ pub async fn get_dashboard_summary(
     claims: Claims,
 ) -> impl IntoResponse {
     let owner_id = claims.owner_id;
-    let is_owner_or_auditor = claims.role == "owner" || claims.role == "auditor";
+    let is_owner = claims.role == "owner";
 
     // Ambil data paket & kuota dari tabel PostgreSQL `users`
     let user_row = sqlx::query_as::<_, (Option<String>, Option<i32>)>(
@@ -93,7 +93,7 @@ pub async fn get_dashboard_summary(
     };
 
     // Ambil unit usaha: Jika karyawan/manajer, batasi hanya unit yang diizinkan untuknya
-    let usaha_rows = if is_owner_or_auditor {
+    let usaha_rows = if is_owner {
         sqlx::query_as::<_, (i32, String, String, Option<String>)>(
             "SELECT id, nama, jenis_usaha, kategori_portofolio 
              FROM business_units 
@@ -193,7 +193,7 @@ pub async fn get_dashboard_summary(
     };
 
     // Hitung produk kritis dari view PostgreSQL (disesuaikan dengan peran pengguna)
-    let total_produk_kritis: i64 = if is_owner_or_auditor {
+    let total_produk_kritis: i64 = if is_owner {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM view_produk_stok_kritis WHERE unit_id IN (SELECT id FROM business_units WHERE owner_id = $1)",
         )
@@ -263,8 +263,7 @@ pub async fn get_laporan_keuangan(
         )
             .into_response();
     }
-    let scoped_ids =
-        if query.unit_id.is_none() && !["owner", "auditor"].contains(&claims.role.as_str()) {
+    let scoped_ids = if query.unit_id.is_none() && claims.role != "owner" {
             match accessible_unit_ids(&state, &claims).await {
                 Ok(ids) => Some(ids),
                 Err(error) => return error,
