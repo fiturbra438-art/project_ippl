@@ -187,6 +187,7 @@ pub async fn get_shift_status(
             waktu_buka: r.8.format("%Y-%m-%d %H:%M").to_string(),
             waktu_tutup: r.9.map(|t| t.format("%Y-%m-%d %H:%M").to_string()),
             status: StatusShift::Open,
+            selisih: None,
         }),
         _ => None,
     };
@@ -309,6 +310,7 @@ pub async fn buka_shift(
                 waktu_buka: waktu_now,
                 waktu_tutup: None,
                 status: StatusShift::Open,
+                selisih: None,
             };
 
             (
@@ -321,15 +323,19 @@ pub async fn buka_shift(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<ShiftKasirModel> {
-                status: "error".to_string(),
-                message: format!("Error database: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memanggil sp_buka_shift_kasir unit #{}: {}", payload.unit_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<ShiftKasirModel> {
+                    status: "error".to_string(),
+                    message: "Gagal membuka shift kasir. Silakan coba lagi.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -398,7 +404,8 @@ pub async fn tutup_shift(
         .await;
 
     match result {
-        Ok((_selisih_opt, status_opt, pesan_opt)) => {
+        Ok((selisih_opt, status_opt, pesan_opt)) => {
+            use rust_decimal::prelude::ToPrimitive;
             let status_str = status_opt.unwrap_or_else(|| "error".to_string());
             let pesan_str = pesan_opt.unwrap_or_else(|| "Gagal menutup shift.".to_string());
 
@@ -414,19 +421,66 @@ pub async fn tutup_shift(
                     .into_response();
             }
 
-            let waktu_tutup = Local::now().format("%Y-%m-%d %H:%M").to_string();
-            let shift_hasil = ShiftKasirModel {
-                id: payload.shift_id,
-                unit_id: 0,
-                kasir_id: claims.user_id,
-                nama_kasir: claims.sub.clone(),
-                modal_awal: 0.0,
-                total_penjualan_tunai: 0.0,
-                total_penjualan_non_tunai: 0.0,
-                total_transaksi: 0,
-                waktu_buka: waktu_tutup.clone(),
-                waktu_tutup: Some(waktu_tutup),
-                status: StatusShift::Closed,
+            let closed_row = sqlx::query_as::<
+                _,
+                (
+                    i32,
+                    i32,
+                    i32,
+                    String,
+                    rust_decimal::Decimal,
+                    rust_decimal::Decimal,
+                    rust_decimal::Decimal,
+                    i32,
+                    chrono::NaiveDateTime,
+                    Option<chrono::NaiveDateTime>,
+                ),
+            >(
+                "SELECT id, unit_id, kasir_id, nama_kasir, modal_awal, total_penjualan_tunai,
+                        total_penjualan_non_tunai, total_transaksi, waktu_buka, waktu_tutup
+                 FROM cashier_shifts
+                 WHERE id = $1",
+            )
+            .bind(payload.shift_id as i32)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+
+            let selisih_f64 = selisih_opt.and_then(|d| d.to_f64());
+            let waktu_now = Local::now().format("%Y-%m-%d %H:%M").to_string();
+            let shift_hasil = match closed_row {
+                Some(r) => ShiftKasirModel {
+                    id: r.0 as i64,
+                    unit_id: r.1 as i64,
+                    kasir_id: r.2 as i64,
+                    nama_kasir: r.3,
+                    modal_awal: r.4.to_f64().unwrap_or(0.0),
+                    total_penjualan_tunai: r.5.to_f64().unwrap_or(0.0),
+                    total_penjualan_non_tunai: r.6.to_f64().unwrap_or(0.0),
+                    total_transaksi: r.7,
+                    waktu_buka: r.8.format("%Y-%m-%d %H:%M").to_string(),
+                    waktu_tutup: r
+                        .9
+                        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                        .or(Some(waktu_now)),
+                    status: StatusShift::Closed,
+                    selisih: selisih_f64,
+                },
+                None => ShiftKasirModel {
+                    id: payload.shift_id,
+                    unit_id: shift_unit.unwrap_or(0),
+                    kasir_id: claims.user_id,
+                    nama_kasir: claims.sub.clone(),
+                    modal_awal: 0.0,
+                    total_penjualan_tunai: 0.0,
+                    total_penjualan_non_tunai: 0.0,
+                    total_transaksi: 0,
+                    waktu_buka: waktu_now.clone(),
+                    waktu_tutup: Some(waktu_now),
+                    status: StatusShift::Closed,
+                    selisih: selisih_f64,
+                },
             };
 
             (
@@ -439,22 +493,123 @@ pub async fn tutup_shift(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<ShiftKasirModel> {
-                status: "error".to_string(),
-                message: format!("Error database: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memanggil sp_tutup_shift_kasir shift #{}: {}", payload.shift_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<ShiftKasirModel> {
+                    status: "error".to_string(),
+                    message: "Gagal menutup shift kasir. Silakan coba lagi.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
+}
+
+pub(crate) async fn ensure_pos_ready_for_checkout(
+    state: &AppState,
+    claims: &Claims,
+    unit_id: i64,
+) -> Result<(), (StatusCode, String)> {
+    let unit_row: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT status, COALESCE(has_pos, true)
+         FROM business_units
+         WHERE id = $1 AND owner_id = $2",
+    )
+    .bind(unit_id as i32)
+    .bind(claims.owner_id as i32)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal memvalidasi status POS unit #{}: {}", unit_id, e);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal memeriksa status unit usaha.".to_string(),
+        )
+    })?;
+
+    let Some((is_active, has_pos)) = unit_row else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Unit usaha tidak valid atau bukan milik bisnis Anda.".to_string(),
+        ));
+    };
+
+    if !is_active {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Unit usaha sedang non-aktif dan tidak dapat memproses transaksi.".to_string(),
+        ));
+    }
+
+    if !has_pos {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Fitur Kasir POS sedang dinonaktifkan pada unit usaha ini.".to_string(),
+        ));
+    }
+
+    if claims.role == "kasir" {
+        let shift_open: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cashier_shifts WHERE unit_id = $1 AND status = 'open')",
+        )
+        .bind(unit_id as i32)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memeriksa status shift unit #{}: {}", unit_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Gagal memeriksa status shift kasir.".to_string(),
+            )
+        })?;
+
+        if !shift_open {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Shift kasir belum dibuka pada unit ini. Buka shift terlebih dahulu sebelum bertransaksi.".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn check_cashier_discount_limit(
+    role: &str,
+    max_percent: f64,
+    gross_subtotal: rust_decimal::Decimal,
+    total_discount: rust_decimal::Decimal,
+) -> Result<(), (StatusCode, String)> {
+    if role != "kasir" || total_discount <= rust_decimal::Decimal::ZERO || gross_subtotal <= rust_decimal::Decimal::ZERO {
+        return Ok(());
+    }
+    let pct_dec = rust_decimal::Decimal::from_f64_retain(max_percent.clamp(0.0, 100.0))
+        .unwrap_or_else(|| rust_decimal::Decimal::from(20));
+    let max_allowed = (gross_subtotal * pct_dec / rust_decimal::Decimal::from(100)).round_dp(2);
+    if total_discount > max_allowed {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!(
+                "Diskon melebihi batas wewenang Kasir (maksimal {:.0}% dari subtotal). Minta persetujuan Manager atau Owner.",
+                max_percent
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct PreparedCheckout {
     pub items_json: serde_json::Value,
     pub diskon_dec: rust_decimal::Decimal,
     pub total_cek: rust_decimal::Decimal,
+    pub stock_requirements: std::collections::BTreeMap<i64, i32>,
+    pub has_adhoc_items: bool,
 }
 
 /// Memvalidasi daftar item keranjang, harga resmi dari master produk, diskon,
@@ -464,6 +619,7 @@ pub(crate) async fn prepare_checkout_items(
     state: &AppState,
     owner_id: i64,
     unit_id: i64,
+    actor_role: &str,
     items: &[crate::schemas::CheckoutItemRequest],
     diskon_nominal: Option<f64>,
     verify_stock: bool,
@@ -476,8 +632,11 @@ pub(crate) async fn prepare_checkout_items(
     }
 
     let mut mapped_items: Vec<serde_json::Value> = Vec::new();
-    let mut stock_requirements: std::collections::HashMap<i64, i32> =
-        std::collections::HashMap::new();
+    let mut stock_requirements: std::collections::BTreeMap<i64, i32> =
+        std::collections::BTreeMap::new();
+    let mut gross_subtotal = rust_decimal::Decimal::ZERO;
+    let mut total_item_discount = rust_decimal::Decimal::ZERO;
+    let mut has_adhoc_items = false;
 
     for it in items {
         if it.jumlah <= 0 {
@@ -543,7 +702,7 @@ pub(crate) async fn prepare_checkout_items(
                         _ => "barang".to_string(),
                     };
 
-                    if verify_stock && matches!(db_tipe.as_str(), "barang" | "rental") {
+                    if matches!(db_tipe.as_str(), "barang" | "rental") {
                         let req_qty = stock_requirements.entry(pid).or_insert(0);
                         *req_qty = req_qty.checked_add(it.jumlah).ok_or_else(|| {
                             (
@@ -551,7 +710,7 @@ pub(crate) async fn prepare_checkout_items(
                                 "Jumlah total item melebihi batas maksimum.".to_string(),
                             )
                         })?;
-                        if stok_bebas < *req_qty {
+                        if verify_stock && stok_bebas < *req_qty {
                             return Err((
                                 StatusCode::BAD_REQUEST,
                                 format!(
@@ -563,8 +722,9 @@ pub(crate) async fn prepare_checkout_items(
                     }
 
                     // Untuk produk katalog (produk_id valid), harga selalu mengikuti master DB untuk mencegah price tampering.
-                    // Untuk item rental katalog, kalikan dengan durasi agar konsisten dengan tampilan POS & struk.
-                    let harga_efektif = if db_tipe == "rental" {
+                    // Untuk item rental & jasa katalog, kalikan dengan durasi agar konsisten dengan tampilan POS & struk
+                    // (jumlah unit/qty terpisah dari durasi sewa/penggunaan jasa).
+                    let harga_efektif = if matches!(db_tipe.as_str(), "rental" | "jasa") {
                         harga_db * rust_decimal::Decimal::from(durasi)
                     } else {
                         harga_db
@@ -583,6 +743,7 @@ pub(crate) async fn prepare_checkout_items(
                 }
             }
         } else {
+            has_adhoc_items = true;
             let h = match it.harga_satuan {
                 Some(h) => parse_non_negative_decimal(h, "Harga satuan")?,
                 None => rust_decimal::Decimal::ZERO,
@@ -598,6 +759,10 @@ pub(crate) async fn prepare_checkout_items(
             Some(d) => parse_non_negative_decimal(d, "Diskon item")?,
             None => rust_decimal::Decimal::ZERO,
         };
+
+        let line_gross = harga_final * rust_decimal::Decimal::from(it.jumlah);
+        gross_subtotal += line_gross;
+        total_item_discount += diskon_item.min(line_gross);
 
         mapped_items.push(serde_json::json!({
             "product_id": prod_id_opt.unwrap_or(0),
@@ -619,6 +784,13 @@ pub(crate) async fn prepare_checkout_items(
         None => rust_decimal::Decimal::ZERO,
     };
 
+    check_cashier_discount_limit(
+        actor_role,
+        state.max_cashier_discount_percent,
+        gross_subtotal,
+        total_item_discount + diskon_dec,
+    )?;
+
     let total_cek: rust_decimal::Decimal =
         sqlx::query_scalar("SELECT fn_hitung_total_belanja($1::jsonb, $2::numeric)")
             .bind(&items_json)
@@ -626,9 +798,11 @@ pub(crate) async fn prepare_checkout_items(
             .fetch_one(&state.db)
             .await
             .map_err(|e| {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal menghitung total belanja via fn_hitung_total_belanja: {}", e);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Gagal menghitung total belanja: {}", e),
+                    "Gagal menghitung total belanja.".to_string(),
                 )
             })?;
 
@@ -643,6 +817,8 @@ pub(crate) async fn prepare_checkout_items(
         items_json,
         diskon_dec,
         total_cek,
+        stock_requirements,
+        has_adhoc_items,
     })
 }
 
@@ -666,22 +842,12 @@ pub async fn checkout_pos(
         return err;
     }
 
-    // Verifikasi bahwa unit_id milik owner_id terkait
-    let unit_valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM business_units WHERE id = $1 AND owner_id = $2)",
-    )
-    .bind(payload.unit_id as i32)
-    .bind(owner_id as i32)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(false);
-
-    if !unit_valid {
+    if let Err((status, msg)) = ensure_pos_ready_for_checkout(&state, &claims, payload.unit_id).await {
         return (
-            StatusCode::FORBIDDEN,
+            status,
             Json(ApiResponse::<TransaksiModel> {
                 status: "error".to_string(),
-                message: "Unit usaha tidak valid atau bukan milik bisnis Anda.".to_string(),
+                message: msg,
                 data: None,
             }),
         )
@@ -692,6 +858,7 @@ pub async fn checkout_pos(
         &state,
         owner_id,
         payload.unit_id,
+        &claims.role,
         &payload.items,
         payload.diskon_nominal,
         true,
@@ -770,6 +937,23 @@ pub async fn checkout_pos(
             let total_belanja = total_opt.and_then(|d| d.to_f64()).unwrap_or(0.0);
             let waktu_transaksi = Local::now().format("%Y-%m-%d %H:%M").to_string();
 
+            if prepared.has_adhoc_items {
+                let _ = sqlx::query(
+                    "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail, waktu)
+                     VALUES ($1, $2, $3, 'Checkout Item Ad-Hoc', 'POS', $4, $5, now())",
+                )
+                .bind(owner_id as i32)
+                .bind(&claims.sub)
+                .bind(&claims.role)
+                .bind(format!("Transaksi #{}", trx_id))
+                .bind(format!(
+                    "Transaksi POS #{} di unit #{} mengandung item ad-hoc non-katalog (total Rp {:.0}).",
+                    trx_id, payload.unit_id, total_belanja
+                ))
+                .execute(&state.db)
+                .await;
+            }
+
             // Ambil nama unit usaha dari PostgreSQL
             let nama_unit: String = sqlx::query_scalar(
                 "SELECT nama FROM business_units WHERE id = $1 AND owner_id = $2",
@@ -812,11 +996,12 @@ pub async fn checkout_pos(
         }
         Err(e) => {
             state.metrics.inc_db_error();
+            tracing::error!("Gagal memanggil sp_proses_checkout_kasir unit #{}: {}", payload.unit_id, e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<TransaksiModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memanggil stored procedure database: {}", e),
+                    message: "Gagal memproses transaksi checkout. Silakan coba lagi.".to_string(),
                     data: None,
                 }),
             )
@@ -1441,6 +1626,19 @@ pub async fn refund_transaksi(
             ));
         }
 
+        let known_item_ids: HashSet<i32> = item_rows.iter().map(|r| r.0).collect();
+        for req_item_id in request_qty.keys() {
+            if !known_item_ids.contains(req_item_id) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Item transaksi ID #{} tidak ditemukan pada transaksi ini.",
+                        req_item_id
+                    ),
+                ));
+            }
+        }
+
         let sum_subtotal: rust_decimal::Decimal = item_rows
             .iter()
             .map(|r| r.6)
@@ -1718,14 +1916,18 @@ pub async fn refund_transaksi(
         )
             .into_response(),
         Err((status, message)) => {
-            if status == StatusCode::INTERNAL_SERVER_ERROR {
+            let safe_message = if status == StatusCode::INTERNAL_SERVER_ERROR {
                 state.metrics.inc_db_error();
-            }
+                tracing::error!("Gagal memproses refund transaksi #{}: {}", id, message);
+                "Gagal memproses refund transaksi. Silakan coba lagi.".to_string()
+            } else {
+                message
+            };
             (
                 status,
                 Json(ApiResponse::<RefundModel> {
                     status: "error".to_string(),
-                    message,
+                    message: safe_message,
                     data: None,
                 }),
             )
@@ -1839,11 +2041,13 @@ pub async fn create_transaksi_manual(
     let mut tx = match state.db.begin().await {
         Ok(t) => t,
         Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi manual: {}", e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<TransaksiModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai transaksi database: {}", e),
+                    message: "Gagal memulai penyimpanan transaksi manual.".to_string(),
                     data: None,
                 }),
             )
@@ -1868,11 +2072,13 @@ pub async fn create_transaksi_manual(
         Ok(r) => r,
         Err(e) => {
             let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal menyimpan cash_flow manual: {}", e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<TransaksiModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal menyimpan transaksi: {}", e),
+                    message: "Gagal menyimpan transaksi manual.".to_string(),
                     data: None,
                 }),
             )
@@ -1922,11 +2128,13 @@ pub async fn create_transaksi_manual(
     .await;
 
     if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit transaksi manual: {}", e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<TransaksiModel> {
                 status: "error".to_string(),
-                message: format!("Gagal menyimpan transaksi: {}", e),
+                message: "Gagal menyimpan transaksi manual.".to_string(),
                 data: None,
             }),
         )
@@ -1993,6 +2201,7 @@ pub async fn list_active_orders(
         deposit_amount: Option<rust_decimal::Decimal>,
         penalty_fee: Option<rust_decimal::Decimal>,
         notes: Option<String>,
+        is_overdue: bool,
     }
 
     if let Some(uid) = query.unit_id {
@@ -2010,13 +2219,14 @@ pub async fn list_active_orders(
             None
         };
 
-    // Ambil order rental & jasa yang belum selesai dari PostgreSQL
+    // Ambil order rental & jasa yang belum selesai dari PostgreSQL (evaluasi overdue memakai jam DB)
     let rows = if let Some(uid) = query.unit_id {
         sqlx::query_as::<_, OrderDbRow>(
             "SELECT o.id, o.trx_id, o.unit_id, o.product_id, o.item_name, o.order_type,
                     o.customer_name, o.start_time, o.expected_end_time, o.actual_end_time,
                     o.duration, o.duration_unit, o.qty, o.status, o.assigned_staff,
-                    o.deposit_amount, o.penalty_fee, o.notes
+                    o.deposit_amount, o.penalty_fee, o.notes,
+                    (o.expected_end_time < now()) AS is_overdue
              FROM rental_service_orders o
              JOIN business_units u ON u.id = o.unit_id
              WHERE u.owner_id = $1 AND o.unit_id = $2
@@ -2032,7 +2242,8 @@ pub async fn list_active_orders(
             "SELECT o.id, o.trx_id, o.unit_id, o.product_id, o.item_name, o.order_type,
                     o.customer_name, o.start_time, o.expected_end_time, o.actual_end_time,
                     o.duration, o.duration_unit, o.qty, o.status, o.assigned_staff,
-                    o.deposit_amount, o.penalty_fee, o.notes
+                    o.deposit_amount, o.penalty_fee, o.notes,
+                    (o.expected_end_time < now()) AS is_overdue
              FROM rental_service_orders o
              JOIN business_units u ON u.id = o.unit_id
              WHERE u.owner_id = $1 AND o.unit_id = ANY($2)
@@ -2048,7 +2259,8 @@ pub async fn list_active_orders(
             "SELECT o.id, o.trx_id, o.unit_id, o.product_id, o.item_name, o.order_type,
                     o.customer_name, o.start_time, o.expected_end_time, o.actual_end_time,
                     o.duration, o.duration_unit, o.qty, o.status, o.assigned_staff,
-                    o.deposit_amount, o.penalty_fee, o.notes
+                    o.deposit_amount, o.penalty_fee, o.notes,
+                    (o.expected_end_time < now()) AS is_overdue
              FROM rental_service_orders o
              JOIN business_units u ON u.id = o.unit_id
              WHERE u.owner_id = $1
@@ -2062,15 +2274,14 @@ pub async fn list_active_orders(
 
     use rust_decimal::prelude::ToPrimitive;
     let hasil: Vec<RentalServiceOrderModel> = match rows {
-        Ok(list) => {
-            let now = chrono::Local::now().naive_local();
-            list.into_iter()
-                .map(|r| {
-                    let mut st = r.status;
-                    // Auto-flag jika sewa aktif telah melewati expected_end_time
-                    if r.order_type == "rental" && st == "active" && r.expected_end_time < now {
-                        st = "overdue".to_string();
-                    }
+        Ok(list) => list
+            .into_iter()
+            .map(|r| {
+                let mut st = r.status;
+                // Auto-flag jika sewa aktif telah melewati expected_end_time (konsisten dengan jam PostgreSQL)
+                if r.order_type == "rental" && st == "active" && r.is_overdue {
+                    st = "overdue".to_string();
+                }
 
                     RentalServiceOrderModel {
                         id: r.id as i64,
@@ -2095,8 +2306,7 @@ pub async fn list_active_orders(
                         notes: r.notes,
                     }
                 })
-                .collect()
-        }
+                .collect(),
         Err(e) => {
             tracing::error!("Gagal mengambil active rental/service orders: {}", e);
             Vec::new()
@@ -2189,11 +2399,13 @@ pub async fn return_rental(
     let mut tx = match state.db.begin().await {
         Ok(t) => t,
         Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi return_rental: {}", e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<()> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai transaksi database: {}", e),
+                    message: "Gagal memproses pengembalian sewa.".to_string(),
                     data: None,
                 }),
             )
@@ -2229,11 +2441,13 @@ pub async fn return_rental(
         }
         Err(e) => {
             let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memperbarui status sewa #{}: {}", payload.order_id, e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<()> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui status sewa: {}", e),
+                    message: "Gagal memperbarui status sewa.".to_string(),
                     data: None,
                 }),
             )
@@ -2275,11 +2489,13 @@ pub async fn return_rental(
             }
             Err(e) => {
                 let _ = tx.rollback().await;
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal memulihkan stok rental order #{}: {}", payload.order_id, e);
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ApiResponse::<()> {
                         status: "error".to_string(),
-                        message: format!("Gagal memulihkan stok inventori: {}", e),
+                        message: "Gagal memulihkan stok inventori.".to_string(),
                         data: None,
                     }),
                 )
@@ -2307,11 +2523,13 @@ pub async fn return_rental(
     .await;
 
     if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit pengembalian sewa #{}: {}", payload.order_id, e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<()> {
                 status: "error".to_string(),
-                message: format!("Gagal menyimpan pengembalian sewa: {}", e),
+                message: "Gagal menyimpan pengembalian sewa.".to_string(),
                 data: None,
             }),
         )
@@ -2441,15 +2659,19 @@ pub async fn update_service_status(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: format!("Gagal update status layanan: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal update status layanan #{}: {}", payload.order_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal memperbarui status layanan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -2536,5 +2758,17 @@ mod refund_tests {
             parse_non_negative_decimal(25_000.5, "Harga").unwrap(),
             dec("25000.50")
         );
+    }
+
+    #[test]
+    fn cashier_discount_limit_enforced_only_for_kasir() {
+        use super::check_cashier_discount_limit;
+        // Kasir diskon 20% dari 100.000 = 20.000 -> diizinkan
+        assert!(check_cashier_discount_limit("kasir", 20.0, dec("100000"), dec("20000")).is_ok());
+        // Kasir diskon 20.01% -> ditolak 403
+        assert!(check_cashier_discount_limit("kasir", 20.0, dec("100000"), dec("20001")).is_err());
+        // Owner & Manager bebas memberikan diskon lebih besar
+        assert!(check_cashier_discount_limit("owner", 20.0, dec("100000"), dec("90000")).is_ok());
+        assert!(check_cashier_discount_limit("manager", 20.0, dec("100000"), dec("50000")).is_ok());
     }
 }

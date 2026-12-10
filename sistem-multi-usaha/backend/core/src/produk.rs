@@ -420,11 +420,12 @@ pub async fn create_produk(
     let prod_id = match prod_row {
         Ok(r) => r.0,
         Err(e) => {
+            tracing::warn!("Gagal menyimpan produk baru owner #{}: {}", owner_id, e);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal menyimpan produk: {}", e),
+                    message: "Gagal menyimpan produk. Pastikan SKU belum digunakan.".to_string(),
                     data: None,
                 }),
             )
@@ -443,22 +444,25 @@ pub async fn create_produk(
     .execute(&mut *tx)
     .await;
     if let Err(e) = inventory_result {
+        tracing::error!("Gagal menyimpan inventaris produk #{}: {}", prod_id, e);
         return (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse::<ProdukModel> {
                 status: "error".to_string(),
-                message: format!("Gagal menyimpan inventaris: {}", e),
+                message: "Gagal menyimpan data inventaris produk.".to_string(),
                 data: None,
             }),
         )
             .into_response();
     }
     if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit transaksi create_produk: {}", e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<ProdukModel> {
                 status: "error".to_string(),
-                message: format!("Gagal menyelesaikan transaksi: {}", e),
+                message: "Gagal menyelesaikan penyimpanan produk.".to_string(),
                 data: None,
             }),
         )
@@ -535,6 +539,8 @@ pub async fn import_produk(
     }
 
     let mut errors: Vec<ImportProdukError> = Vec::new();
+    let mut parsed_prices: Vec<(rust_decimal::Decimal, rust_decimal::Decimal)> =
+        Vec::with_capacity(payload.rows.len());
     let mut seen_sku = std::collections::HashSet::new();
     for (idx, row) in payload.rows.iter().enumerate() {
         let baris = idx + 1;
@@ -547,11 +553,13 @@ pub async fn import_produk(
         if nama.is_empty() {
             pesan.push("nama wajib diisi");
         }
-        if !row.harga_beli.is_finite() || row.harga_beli < 0.0 {
-            pesan.push("harga_beli tidak valid");
+        let beli_dec = crate::pos::parse_non_negative_decimal(row.harga_beli, "harga_beli");
+        if beli_dec.is_err() {
+            pesan.push("harga_beli tidak valid atau melebihi batas");
         }
-        if !row.harga_jual.is_finite() || row.harga_jual < 0.0 {
-            pesan.push("harga_jual tidak valid");
+        let jual_dec = crate::pos::parse_non_negative_decimal(row.harga_jual, "harga_jual");
+        if jual_dec.is_err() {
+            pesan.push("harga_jual tidak valid atau melebihi batas");
         }
         if row.stok < 0 {
             pesan.push("stok tidak boleh negatif");
@@ -567,28 +575,34 @@ pub async fn import_produk(
                 baris,
                 pesan: pesan.join(", "),
             });
+        } else {
+            parsed_prices.push((beli_dec.unwrap(), jual_dec.unwrap()));
         }
     }
 
     if errors.is_empty() {
-        let skus: Vec<String> = payload
+        let skus_lower: Vec<String> = payload
             .rows
             .iter()
-            .map(|row| row.sku.trim().to_string())
+            .map(|row| row.sku.trim().to_lowercase())
             .collect();
-        let existing: Vec<String> =
-            sqlx::query_scalar("SELECT sku FROM products WHERE owner_id = $1 AND sku = ANY($2)")
-                .bind(claims.owner_id as i32)
-                .bind(&skus)
-                .fetch_all(&state.db)
-                .await
-                .unwrap_or_default();
-        if !existing.is_empty() {
+        let existing_lower: std::collections::HashSet<String> = sqlx::query_scalar(
+            "SELECT LOWER(sku) FROM products WHERE owner_id = $1 AND LOWER(sku) = ANY($2)",
+        )
+        .bind(claims.owner_id as i32)
+        .bind(&skus_lower)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+        if !existing_lower.is_empty() {
             for (idx, row) in payload.rows.iter().enumerate() {
-                if existing.iter().any(|sku| sku == row.sku.trim()) {
+                let sku_trimmed = row.sku.trim();
+                if existing_lower.contains(&sku_trimmed.to_lowercase()) {
                     errors.push(ImportProdukError {
                         baris: idx + 1,
-                        pesan: format!("SKU '{}' sudah terdaftar", row.sku.trim()),
+                        pesan: format!("SKU '{}' sudah terdaftar", sku_trimmed),
                     });
                 }
             }
@@ -615,20 +629,22 @@ pub async fn import_produk(
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi import_produk: {}", error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<ImportProdukResponse> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai transaksi impor: {error}"),
+                    message: "Gagal memulai transaksi impor produk.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
 
     let mut produk_ids = Vec::with_capacity(payload.rows.len());
-    for row in &payload.rows {
+    for (row, (harga_beli_dec, harga_jual_dec)) in payload.rows.iter().zip(parsed_prices.into_iter()) {
         let min_stok = row.min_stok.unwrap_or(5);
         let inserted: Result<(i32,), sqlx::Error> = sqlx::query_as(
             "INSERT INTO products (owner_id, sku, nama, kategori, harga_beli, harga_jual, satuan, created_at)
@@ -638,19 +654,20 @@ pub async fn import_produk(
         .bind(claims.owner_id as i32)
         .bind(row.sku.trim())
         .bind(row.nama.trim())
-        .bind(rust_decimal::Decimal::from_f64_retain(row.harga_beli).unwrap_or_default())
-        .bind(rust_decimal::Decimal::from_f64_retain(row.harga_jual).unwrap_or_default())
+        .bind(harga_beli_dec)
+        .bind(harga_jual_dec)
         .fetch_one(&mut *tx)
         .await;
         let prod_id = match inserted {
             Ok((id,)) => id,
             Err(error) => {
                 let _ = tx.rollback().await;
+                tracing::warn!("Impor produk dibatalkan (insert products): {}", error);
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(ApiResponse::<ImportProdukResponse> {
                         status: "error".to_string(),
-                        message: format!("Impor dibatalkan: {error}"),
+                        message: "Impor dibatalkan karena konflik data produk atau SKU.".to_string(),
                         data: None,
                     }),
                 )
@@ -669,11 +686,12 @@ pub async fn import_produk(
         .await
         {
             let _ = tx.rollback().await;
+            tracing::error!("Impor produk dibatalkan (insert inventories): {}", error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ImportProdukResponse> {
                     status: "error".to_string(),
-                    message: format!("Impor dibatalkan saat menyimpan stok: {error}"),
+                    message: "Impor dibatalkan saat menyimpan data stok awal.".to_string(),
                     data: None,
                 }),
             )
@@ -683,11 +701,13 @@ pub async fn import_produk(
     }
 
     if let Err(error) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit import_produk: {}", error);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<ImportProdukResponse> {
                 status: "error".to_string(),
-                message: format!("Gagal menyelesaikan impor: {error}"),
+                message: "Gagal menyelesaikan impor produk.".to_string(),
                 data: None,
             }),
         )
@@ -872,15 +892,17 @@ pub async fn update_produk(
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi update_produk #{}: {}", id, error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai update: {error}"),
+                    message: "Gagal memulai pembaruan produk.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
     if let Some(value) = &payload.nama {
@@ -891,11 +913,12 @@ pub async fn update_produk(
             .execute(&mut *tx)
             .await;
         if let Err(error) = result {
+            tracing::error!("Gagal memperbarui nama produk #{}: {}", id, error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui nama: {error}"),
+                    message: "Gagal memperbarui nama produk.".to_string(),
                     data: None,
                 }),
             )
@@ -910,11 +933,12 @@ pub async fn update_produk(
             .execute(&mut *tx)
             .await;
         if let Err(error) = result {
+            tracing::warn!("Gagal memperbarui SKU produk #{}: {}", id, error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui SKU: {error}"),
+                    message: "Gagal memperbarui SKU produk (kemungkinan SKU sudah digunakan).".to_string(),
                     data: None,
                 }),
             )
@@ -1009,11 +1033,12 @@ pub async fn update_produk(
                     .into_response();
             }
             Err(error) => {
+                tracing::error!("Gagal memperbarui stok produk #{}: {}", id, error);
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(ApiResponse::<ProdukModel> {
                         status: "error".to_string(),
-                        message: format!("Gagal memperbarui stok: {error}"),
+                        message: "Gagal memperbarui stok produk.".to_string(),
                         data: None,
                     }),
                 )
@@ -1032,11 +1057,12 @@ pub async fn update_produk(
         .execute(&mut *tx)
         .await;
         if let Err(error) = result {
+            tracing::error!("Gagal memperbarui batas stok produk #{}: {}", id, error);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiResponse::<ProdukModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memperbarui batas stok: {error}"),
+                    message: "Gagal memperbarui batas minimum stok.".to_string(),
                     data: None,
                 }),
             )
@@ -1044,11 +1070,13 @@ pub async fn update_produk(
         }
     }
     if let Err(error) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit update produk #{}: {}", id, error);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<ProdukModel> {
                 status: "error".to_string(),
-                message: format!("Gagal menyimpan update produk: {error}"),
+                message: "Gagal menyimpan pembaruan produk.".to_string(),
                 data: None,
             }),
         )
@@ -1123,15 +1151,18 @@ pub async fn adjust_stok(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: format!("Gagal update stok: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::error!("Gagal adjust stok produk #{}: {}", id, e);
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal menyesuaikan stok produk.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use tokio::sync::{Barrier, OnceCell};
 static CLUSTER: OnceCell<Result<TestCluster, String>> = OnceCell::const_new();
 static NEXT_DB_ID: AtomicUsize = AtomicUsize::new(1);
 static COMPLETED_TESTS: AtomicUsize = AtomicUsize::new(0);
-const TOTAL_SUITE_TESTS: usize = 17;
+const TOTAL_SUITE_TESTS: usize = 20;
 
 const TEST_JWT_SECRET: &str = "integration_test_jwt_secret_minimum_32_characters_safe";
 
@@ -837,6 +837,34 @@ async fn test_03_employee_unassigned_unit_returns_403_forbidden() {
         .await
         .unwrap();
     assert_eq!(ok_shift.status(), StatusCode::OK);
+
+    // Kasir wajib membuka shift terlebih dahulu sebelum checkout (HIGH-01)
+    let no_shift_checkout = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({
+            "unit_id": assigned_unit,
+            "items": [{ "produk_id": prod_assigned, "jumlah": 1, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_shift_checkout.status(), StatusCode::BAD_REQUEST);
+
+    let buka_shift_res = h
+        .client
+        .post(format!("{}/api/pos/shift/buka", h.base_url))
+        .bearer_auth(&kasir_token)
+        .json(&json!({
+            "unit_id": assigned_unit,
+            "modal_awal": 50000.0
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(buka_shift_res.status(), StatusCode::CREATED);
 
     let ok_checkout = h
         .client
@@ -2271,7 +2299,17 @@ async fn test_14_critical_security_and_stock_integrity() {
         .unwrap();
     assert_eq!(aud_checkout.status(), StatusCode::FORBIDDEN);
 
-    // 4. Critical #3: Keranjang duplikat item melebihi stok (8 + 8 > 10) ditolak (400)
+    // 4. Critical #3: Buka shift kasir dulu (HIGH-01), lalu keranjang duplikat item melebihi stok (8 + 8 > 10) ditolak (400)
+    let shift_crit = h
+        .client
+        .post(format!("{}/api/pos/shift/buka", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({ "unit_id": u1, "modal_awal": 50_000.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shift_crit.status(), StatusCode::CREATED);
+
     let dup_checkout = h
         .client
         .post(format!("{}/api/pos/checkout", h.base_url))
@@ -3732,7 +3770,17 @@ async fn test_19_priority_security_and_integrity_fixes() {
     let t_mgr1 = h.token_for("mgr.alpha@test.local", mgr1, "manager", owner);
     let t_kasir1 = h.token_for("kasir.alpha@test.local", kasir1, "kasir", owner);
 
-    // 2. CRIT-03: Spoofing tipe='jasa' untuk produk barang tetap potong stok & dicatat sebagai barang
+    // 2. CRIT-03: Buka shift kasir1 dulu (HIGH-01), lalu spoofing tipe='jasa' untuk produk barang tetap potong stok & dicatat sebagai barang
+    let shift_prio = h
+        .client
+        .post(format!("{}/api/pos/shift/buka", h.base_url))
+        .bearer_auth(&t_kasir1)
+        .json(&json!({ "unit_id": u1, "modal_awal": 50_000.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shift_prio.status(), StatusCode::CREATED);
+
     let barang = h
         .create_product_with_stock(owner, u1, "PRIO-BRG", "Beras Premium", 50_000, 75_000, 10)
         .await;
@@ -3985,6 +4033,305 @@ async fn test_19_priority_security_and_integrity_fixes() {
     assert_eq!(perf[0]["pemasukan"].as_f64(), Some(225_000.0));
     assert_eq!(perf[0]["pengeluaran"].as_f64(), Some(40_000.0));
     assert_eq!(perf[0]["laba_bersih"].as_f64(), Some(185_000.0));
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_20_audit_remediation_hardening_and_qris_hold() {
+    let Some(cluster) = acquire_cluster_or_skip("test_20_audit_remediation_hardening_and_qris_hold").await
+    else {
+        return;
+    };
+    let h = TestHarness::spawn(cluster).await;
+    let owner_id = h
+        .create_owner("Owner Audit", "owner.audit@test.local")
+        .await;
+    let t_owner = h.token_for("owner.audit@test.local", owner_id, "owner", owner_id);
+    let unit_id = h.create_unit(owner_id, "Cabang Audit").await;
+    let prod_id = h
+        .create_product_with_stock(owner_id, unit_id, "AUD-001", "Produk Terakhir", 6000, 10000, 1)
+        .await;
+    let rental_id = h
+        .create_product_with_stock(owner_id, unit_id, "RNT-AUD", "Kamera Audit", 20000, 50000, 2)
+        .await;
+    sqlx::query("UPDATE products SET kategori = 'rental' WHERE id = $1")
+        .bind(rental_id as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let jasa_id = h
+        .create_product_with_stock(owner_id, unit_id, "JSA-AUD", "Jasa Audit", 10000, 30000, 0)
+        .await;
+    sqlx::query("UPDATE products SET kategori = 'jasa' WHERE id = $1")
+        .bind(jasa_id as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    // 1. HIGH-02: import_produk menolak float ekstrem (1e30) dan SKU duplikat case-insensitive
+    let imp_overflow = h
+        .client
+        .post(format!("{}/api/produk/import", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_id,
+            "rows": [{
+                "sku": "IMP-EXT",
+                "nama": "Ekstrem",
+                "harga_beli": 1e30,
+                "harga_jual": 5000.0,
+                "stok": 5
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imp_overflow.status(), StatusCode::BAD_REQUEST);
+
+    let imp_dup_ci = h
+        .client
+        .post(format!("{}/api/produk/import", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_id,
+            "rows": [{
+                "sku": "aud-001",
+                "nama": "Duplikat Beda Kapital",
+                "harga_beli": 5000.0,
+                "harga_jual": 10000.0,
+                "stok": 5
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imp_dup_ci.status(), StatusCode::BAD_REQUEST);
+
+    // 2. HIGH-04: QRIS pending mereservasi stok, memblokir checkout tunai bersamaan, lalu melepas saat dibatalkan
+    let body = "00020101021126610014COM.GO-JEK.WWW01189360091431234567890210G1234567890303UMI51440014ID.CO.QRIS.WWW0215ID10200123456780303UMI5204581253033605802ID5912WARUNG MAJU6007JAKARTA6105123456304";
+    let static_qris = format!("{}{}", body, core_backend::qris_emv::crc16_ccitt(body.as_bytes()));
+    let cfg_res = h
+        .client
+        .put(format!("{}/api/usaha/{unit_id}/qris-config", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({ "qris_static_string": static_qris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cfg_res.status(), StatusCode::OK);
+
+    let qris_res = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_id,
+            "items": [{ "produk_id": prod_id, "jumlah": 1, "tipe": "barang" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qris_res.status(), StatusCode::CREATED);
+    let qris_json: Value = qris_res.json().await.unwrap();
+    let payment_code = qris_json["data"]["payment_code"].as_str().unwrap().to_string();
+
+    let reserved_now: i32 = sqlx::query_scalar(
+        "SELECT reserved_qty FROM inventories WHERE unit_id = $1 AND product_id = $2",
+    )
+    .bind(unit_id as i32)
+    .bind(prod_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(reserved_now, 1);
+
+    // Checkout tunai untuk stok terakhir wajib ditolak karena direservasi QRIS pending
+    let cash_blocked = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_id,
+            "items": [{ "produk_id": prod_id, "jumlah": 1, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cash_blocked.status(), StatusCode::BAD_REQUEST);
+
+    // Cancel QRIS wajib melepaskan reserved_qty menjadi 0
+    let cancel_res = h
+        .client
+        .post(format!("{}/api/pos/qris/{payment_code}/cancel", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_res.status(), StatusCode::OK);
+
+    let reserved_after_cancel: i32 = sqlx::query_scalar(
+        "SELECT reserved_qty FROM inventories WHERE unit_id = $1 AND product_id = $2",
+    )
+    .bind(unit_id as i32)
+    .bind(prod_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(reserved_after_cancel, 0);
+
+    // 3. HIGH-03 & LOW-01: Shift buka -> Kasir diskon > 20% ditolak 403 -> Checkout valid -> Tutup shift mengembalikan nilai nyata
+    let kasir_id = h
+        .create_employee(owner_id, "Kasir Audit", "kasir.audit@test.local", "KasirAudit123!", "kasir", &[unit_id])
+        .await;
+    let t_kasir = h.token_for("kasir.audit@test.local", kasir_id, "kasir", owner_id);
+
+    let shift_open: Value = h
+        .client
+        .post(format!("{}/api/pos/shift/buka", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({ "unit_id": unit_id, "modal_awal": 100000.0 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shift_id = shift_open["data"]["id"].as_i64().unwrap();
+
+    let high_disc = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({
+            "unit_id": unit_id,
+            "items": [{ "produk_id": prod_id, "jumlah": 1, "tipe": "barang" }],
+            "diskon_nominal": 5000.0,
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(high_disc.status(), StatusCode::FORBIDDEN);
+
+    let rental_trx: Value = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({
+            "unit_id": unit_id,
+            "items": [{ "produk_id": rental_id, "jumlah": 1, "tipe": "rental", "durasi": 1, "unit_durasi": "hari" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let trx_id = rental_trx["data"]["id"].as_i64().unwrap();
+
+    let closed_shift: Value = h
+        .client
+        .post(format!("{}/api/pos/shift/tutup", h.base_url))
+        .bearer_auth(&t_kasir)
+        .json(&json!({ "shift_id": shift_id, "uang_fisik_laci": 150000.0 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(closed_shift["data"]["unit_id"].as_i64(), Some(unit_id));
+    assert_eq!(closed_shift["data"]["modal_awal"].as_f64(), Some(100000.0));
+    assert_eq!(closed_shift["data"]["total_penjualan_tunai"].as_f64(), Some(50000.0));
+    assert_eq!(closed_shift["data"]["total_transaksi"].as_i64(), Some(1));
+    assert_eq!(closed_shift["data"]["selisih"].as_f64(), Some(0.0));
+
+    // 4. MEDIUM-03: Refund menolak item ID asing (400) & void transaksi rental membatalkan order + restore stok
+    let foreign_refund = h
+        .client
+        .post(format!("{}/api/transaksi/{trx_id}/refund", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "alasan": "Uji item asing",
+            "idempotency_key": "ref-foreign-1",
+            "void": false,
+            "items": [{ "transaction_item_id": 999999, "qty": 1 }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_refund.status(), StatusCode::BAD_REQUEST);
+
+    let rental_refund = h
+        .client
+        .post(format!("{}/api/transaksi/{trx_id}/refund", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "alasan": "Void batal sewa penuh",
+            "idempotency_key": "ref-rental-void-full",
+            "void": true,
+            "items": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rental_refund.status(), StatusCode::CREATED);
+
+    let rental_qty_restored: i32 = sqlx::query_scalar(
+        "SELECT qty FROM inventories WHERE unit_id = $1 AND product_id = $2",
+    )
+    .bind(unit_id as i32)
+    .bind(rental_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(rental_qty_restored, 2);
+
+    let rental_order_status: String = sqlx::query_scalar(
+        "SELECT status FROM rental_service_orders WHERE trx_id = $1 LIMIT 1",
+    )
+    .bind(trx_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(rental_order_status, "cancelled");
+
+    // 5. HIGH-01: Checkout pada unit has_pos = false wajib ditolak 400
+    sqlx::query("UPDATE business_units SET has_pos = false WHERE id = $1")
+        .bind(unit_id as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let no_pos_res = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": unit_id,
+            "items": [{ "produk_id": prod_id, "jumlah": 1, "tipe": "barang" }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_pos_res.status(), StatusCode::BAD_REQUEST);
+
+    // 6. MEDIUM-01 & MEDIUM-02: Dashboard CTE tidak menghitung produk 'jasa' (qty=0) sebagai produk kritis
+    let dash: Value = h
+        .client
+        .get(format!("{}/api/dashboard/summary", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // Hanya prod_id (qty=1 <= 5) & rental_id (qty=2 <= 5) yang kritis; jasa_id (qty=0) wajib dikecualikan -> 2, bukan 3
+    assert_eq!(dash["data"]["total_produk_kritis"].as_u64(), Some(2));
 
     h.teardown().await;
 }

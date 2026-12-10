@@ -1,6 +1,6 @@
 # Sistem Manajemen Multi-Usaha (Multi-Business Management System)
 
-Aplikasi terintegrasi untuk mengelola berbagai cabang dan unit usaha (multi-tenant/multi-branch) dengan dukungan POS (Point of Sale), manajemen inventaris & pergudangan terpadu, analitik portofolio keuangan, serta fitur kecerdasan buatan (AI Assistant & Forecasting).
+Platform terintegrasi *multi-tenant* dan *multi-branch* untuk mengelola berbagai unit usaha (**Retail/Kelontong, F&B, Rental/Penyewaan, dan Jasa/Servis**) dengan dukungan POS (*Point of Sale*), pembayaran **QRIS Dinamis terintegrasi GoBiz**, sistem refund/void idempoten, manajemen inventaris & pergudangan terpadu, analitik portofolio keuangan, serta layanan kecerdasan buatan (**AI Assistant, Forecasting, Realokasi Stok, Deteksi Anomali, dan Simulasi What-If**).
 
 ---
 
@@ -12,47 +12,55 @@ Proyek ini dibangun menggunakan arsitektur monorepo modular:
 IPPL/
 ├── sistem-multi-usaha/
 │   ├── backend/
-│   │   ├── core/       # High-performance Core Backend (Rust - Axum, Tokio, SQLx)
-│   │   └── ai/         # AI Microservice & Data Analytics (Python - FastAPI, SQLAlchemy)
-│   └── frontend/       # Responsive Multiplatform UI (Flutter - Web, Desktop & Mobile)
+│   │   ├── core/          # High-performance Core Backend (Rust - Axum 0.7, Tokio, SQLx 0.8)
+│   │   └── ai/            # AI Microservice & Data Analytics (Python 3 - FastAPI, SQLAlchemy, Google Gemini)
+│   └── frontend/          # Responsive Multiplatform UI (Flutter 3 - Web, Desktop & Mobile)
+├── scripts/               # Skrip operasional (backup terenkripsi, drill restore staging, deploy VPS)
+├── Caddyfile              # Reverse proxy produksi (Auto-TLS, security headers, blokir /metrics publik)
+├── docker-compose.yml     # Orkestrasi lokal (PostgreSQL 16, Core Backend, AI Service)
+├── docker-compose.prod.yml
+└── docker-compose.tunnel.yml
 ```
 
-### 1. **Core Backend (`backend/core`)**
-- **Teknologi:** Rust (Axum, Tokio, SQLx, Tower-HTTP, Rust-Decimal, JWT, Bcrypt).
+### 1. **Core Backend (`sistem-multi-usaha/backend/core`)**
+- **Teknologi:** Rust (Edition 2021), Axum `0.7`, Tokio, SQLx `0.8` (PostgreSQL 16), `rust_decimal`, Tower-HTTP, `jsonwebtoken` (HS256), `bcrypt`, `aes-gcm` (AES-256-GCM), `image` + `rqrr` (decoder gambar QRIS), `lettre` + `reqwest`, `tracing`, Prometheus `/metrics`.
 - **Fungsi Utama:**
-  - Autentikasi Pengguna & Karyawan (RBAC & multi-tier: Free, Pro, Enterprise).
-  - Manajemen Cabang / Unit Usaha multi-sektor (Retail, F&B, Jasa).
-  - Manajemen Produk, Multi-gudang, Stok Opname, dan Transfer Antar-Gudang.
-  - Modul POS (Point of Sale) lengkap dengan manajemen shift kasir (buka/tutup shift).
-  - Transaksi otomatis dengan penanganan *concurrency/row-level lock* (`FOR UPDATE`) di level PostgreSQL.
-  - Laporan keuangan, ringkasan dashboard, dan audit log aktivitas.
-  - Serving langsung Flutter Web build sebagai fallback web app.
+  - **Autentikasi, 2FA OTP & RBAC Multi-Tenant:** Registrasi/login Owner dengan verifikasi 2FA OTP via Email (Resend API + fallback SMTP), manajemen kuota tier langganan (`free`, `pro`, `enterprise`), login Karyawan (`manager`, `kepala_gudang`, `kasir`) dengan *platform guard* Web untuk kasir, manajemen karyawan atomik dalam transaksi SQL, serta rate limiter berbasis akun & IP dengan proteksi eviction.
+  - **Manajemen Unit Usaha & Produk:** Dukungan multi-sektor (Retail, F&B, Rental, Jasa), impor CSV produk batch (*all-or-nothing* dengan validasi `NUMERIC(14,2)` dan cek SKU *case-insensitive*), serta peringatan stok kritis (otomatis mengecualikan kategori `jasa`).
+  - **POS Engine & Shift Kasir:** Validasi unit aktif (`status = true`, `has_pos = true`), kewajiban shift kasir terbuka untuk role `kasir`, pembatasan diskon kasir (`MAX_CASHIER_DISCOUNT_PERCENT`, default `20%`), audit log otomatis untuk item ad-hoc, manajemen order aktif rental & jasa (pengembalian rental dengan denda, status jasa, dan kalkulasi *overdue* berbasis waktu PostgreSQL), serta tutup shift dengan perhitungan selisih laci nyata.
+  - **Pembayaran QRIS Dinamis EMVCo & GoBiz:** Generator payload QRIS EMVCo dinamis (kode unik `1..99` atau nominal pas), upload & decode gambar QRIS statis, enkripsi token GoBiz dengan AES-256-GCM, *background watcher* polling mutasi, serta **reservasi stok sementara (*soft hold*)** di `inventories.reserved_qty` selama sesi QRIS pending (otomatis dilepas saat cancel, expired, atau finalisasi checkout).
+  - **Refund & Void Idempoten:** Refund parsial maupun void penuh berbasis `idempotency_key` dengan validasi item transaksi ketat, pemulihan stok barang, dan pembatalan/pemulihan order rental saat void.
+  - **Manajemen Gudang:** Permintaan restok + approval, stok opname yang menghormati `reserved_qty`, dan transfer stok antar cabang berstatus (`pending` → `disetujui` → `dikirim` → `diterima`/`ditolak`/`dibatalkan`).
+  - **Dashboard, Laporan & Observability:** Dashboard konsolidasi berbasis query SQL CTE agregat (tanpa N+1), laporan keuangan, sanitasi error SQL, audit log aktivitas, serta serving langsung build Flutter Web sebagai fallback SPA.
 
-### 2. **AI & Analytics Service (`backend/ai`)**
-- **Teknologi:** Python 3 (FastAPI, SQLAlchemy, Alembic, Pydantic).
+### 2. **AI & Analytics Service (`sistem-multi-usaha/backend/ai`)**
+- **Teknologi:** Python 3, FastAPI, Uvicorn, SQLAlchemy `>=2.0`, Pydantic, `PyJWT`, `httpx`, Google Gemini SDK (`google-genai`).
 - **Fungsi Utama:**
-  - AI Assistant / Chatbot untuk wawasan operasional bisnis.
-  - Prediksi penjualan dan peramalan kebutuhan stok (*Forecasting*).
-  - Deteksi anomali penjualan dan analitik matriks performa portofolio bisnis.
+  - **AI Business Consultant (Chatbot BI):** Berbasis data PostgreSQL dengan kuota terkelola (reservasi & refund kuota otomatis bila provider LLM gagal), riwayat percakapan, serta mode `auto` (Gemini API atau fallback analitik PostgreSQL).
+  - **Demand Forecasting:** Proyeksi omzet unit dan permintaan per produk dengan dukungan penuh rentang horizon `1..30` hari.
+  - **Realokasi Stok & Deteksi Anomali:** Rekomendasi pemindahan stok surplus→defisit antar cabang (memperhitungkan `reserved_qty` dan mengecualikan kategori `jasa`), serta deteksi stok kritis, defisit, dan penurunan penjualan beserta status resolusi.
+  - **Analisis Portofolio BCG & Simulasi What-If:** Klasifikasi performa cabang dan simulasi alokasi surplus kas antar unit.
+  - **High-Availability Fallback:** Seluruh endpoint `/api/ai/*` di-proxy melalui Core Rust dan otomatis fallback ke implementasi analitik Rust internal apabila service AI tidak dapat dijangkau.
 
-### 3. **Frontend Client (`frontend`)**
-- **Teknologi:** Flutter 3 (Provider pattern, Material 3, Responsive Layout).
+### 3. **Frontend Client (`sistem-multi-usaha/frontend`)**
+- **Teknologi:** Flutter 3 (Dart SDK `>=3.0.0`), Provider pattern, Material 3, Responsive Layout (`qr_flutter`, `image_picker`, `flutter_secure_storage`, `intl`).
 - **Fungsi Utama:**
   - Tampilan responsif adaptif untuk Web/Desktop (sidebar-based) dan Mobile (drawer-based).
-  - POS Cashier Interface dengan integrasi kalkulator bayar & struk.
-  - Dashboard eksekutif multi-cabang (omzet, tren, perbandingan performa unit).
-  - Modul Gudang: Permintaan stok, stok opname, dan approval transfer stok.
-  - AI Business Hub: AI Chat Consultant, Demand Forecasting, dan Deteksi Anomali.
+  - Antarmuka Kasir POS lengkap (barang, rental dengan durasi, jasa, diskon tervalidasi `0–100%`, kalkulator bayar, struk, dan dialog pembayaran QRIS dinamis).
+  - Konfigurasi QRIS & GoBiz per cabang (paste string QRIS, upload gambar QRIS, login OTP/email GoBiz).
+  - Impor CSV produk batch & ekspor CSV laporan keuangan (terlindungi dari *CSV Formula Injection*).
+  - Dashboard eksekutif multi-cabang, Modul Gudang (permintaan, opname, transfer), Manajemen Karyawan, serta AI Business Hub.
 
 ---
 
 ## 🛠 Prasyarat Sistem
 
 Pastikan tools berikut sudah terinstal di sistem Anda:
-- **Rust & Cargo** (v1.75+): [https://rustup.rs/](https://rustup.rs/)
-- **Python** (v3.10+): [https://www.python.org/](https://www.python.org/)
-- **Flutter SDK** (v3.22+): [https://flutter.dev/](https://flutter.dev/)
-- **PostgreSQL Database** (v14+): [https://www.postgresql.org/](https://www.postgresql.org/)
+- **Docker & Docker Compose** (rekomendasi untuk menjalankan stack penuh & integration test PostgreSQL)
+- **Rust & Cargo** (v1.75+): https://rustup.rs/
+- **Python** (v3.10+): https://www.python.org/
+- **Flutter SDK** (v3.22+): https://flutter.dev/
+- **PostgreSQL Database** (v16, minimal v14+): https://www.postgresql.org/
 
 ---
 
@@ -64,30 +72,54 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
    ```bash
    cp .env.example .env
    ```
-2. Sesuaikan konfigurasi secret pada `.env` (generate `JWT_SECRET` yang kuat dan password DB baru):
+2. Sesuaikan konfigurasi secret pada `.env` (generate `JWT_SECRET` minimal 32 karakter, `GOBIZ_ENCRYPTION_KEY` terpisah untuk produksi, dan password DB baru):
    ```bash
    # Generate string acak kuat (minimal 32-48 karakter)
    openssl rand -base64 48
    ```
-3. Build web frontend jika ingin disajikan langsung oleh core backend:
+3. Build web frontend jika ingin disajikan langsung oleh Core Backend:
    ```bash
    cd sistem-multi-usaha/frontend && flutter build web --release && cd ../..
    ```
-4. Jalankan seluruh service (Database, Core Backend Rust, AI Backend FastAPI):
+4. Jalankan seluruh service (PostgreSQL 16, Core Backend Rust, AI Backend FastAPI):
    ```bash
    docker compose up -d
+   ```
+   Untuk deployment produksi dengan Reverse Proxy **Caddy 2** (auto-TLS & blokir `/metrics` publik) atau **Cloudflare Tunnel**, gunakan:
+   ```bash
+   # Produksi dengan Caddy TLS
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+   # Atau melalui Cloudflare Tunnel
+   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --build
    ```
 5. Periksa status dan healthcheck kontainer:
    ```bash
    docker compose ps
    ```
-   Aplikasi dapat diakses di `http://localhost:8000`.
+   Aplikasi lokal dapat diakses di `http://localhost:8000`.
+
+---
+
+### Variabel Lingkungan Utama (`.env`)
+
+| Variabel | Default / Contoh | Keterangan |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | `postgresql://usaha_user:...@localhost:5432/usaha_db` | Koneksi PostgreSQL 16 untuk Core Backend & AI Service. |
+| `JWT_SECRET` | *(wajib >= 32 karakter)* | Secret penandatanganan token HS256 (harus identik di Core Rust dan AI Python). |
+| `GOBIZ_ENCRYPTION_KEY` | *(wajib unik di produksi)* | Kunci enkripsi AES-256-GCM untuk kredensial & token GoBiz (tidak boleh sama dengan `JWT_SECRET` saat `APP_ENV=production`). |
+| `MAX_CASHIER_DISCOUNT_PERCENT` | `20` | Batas maksimum persentase diskon transaksi/item untuk role `kasir` (di atas batas ditolak `403 Forbidden`). |
+| `AI_SERVICE_URL` | `http://127.0.0.1:8001` | URL internal AI Service FastAPI. Bila kosong/down, Core Rust otomatis memakai fallback internal. |
+| `AI_CHAT_MODE` / `GEMINI_API_KEY` | `auto` / *(opsional)* | Mode `auto` memakai Gemini (`GEMINI_MODEL`, default `gemini-3.1-flash-lite`) bila key diisi, atau fallback analitik PostgreSQL. |
+| `RESEND_API_KEY` / `SMTP_*` | *(opsional di dev)* | Provider pengiriman email OTP 2FA Owner (Resend API sebagai utama, SMTP `lettre` sebagai fallback). |
+| `AUTH_RATE_LIMIT_*` / `TRUST_PROXY_HEADERS` | `50` IP, `10` akun / `900s` | Konfigurasi rate limiter autentikasi & ekstraksi IP di balik reverse proxy. |
+| `METRICS_BEARER_TOKEN` | *(opsional)* | Token Bearer untuk mengakses `/metrics` dari luar jaringan internal. |
 
 ---
 
 ### Cara Manual (Development Per-Service)
 
-### 1. Persiapan Database PostgreSQL
+#### 1. Persiapan Database PostgreSQL
 
 1. Buat database dan user di PostgreSQL:
    ```bash
@@ -102,49 +134,36 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
    \q
    ```
 
-2. Jalankan skema database lengkap (tabel, view, function, trigger, dan sample data):
+2. Jalankan skema database lengkap (tabel, view, function, trigger, stored procedure):
    ```bash
    psql -U usaha_user -d usaha_db -h localhost -f sistem-multi-usaha/backend/core/schema_database.sql
    ```
 
----
-
-### 2. Menjalankan Core Backend (Rust)
+#### 2. Menjalankan Core Backend (Rust)
 
 1. Masuk ke direktori `backend/core`:
    ```bash
    cd sistem-multi-usaha/backend/core
    ```
-
-2. Buat berkas konfigurasi `.env` dari template:
-   ```bash
-   cp .env.example .env
-   ```
-   Pastikan mengatur `JWT_SECRET` dengan string acak aman (minimal 32 karakter, misalnya hasil dari `openssl rand -base64 32`).
-   Tambahkan `AI_SERVICE_URL=http://127.0.0.1:8001` agar seluruh endpoint `/api/ai/*` diteruskan ke Python AI service (jika kosong, Core memakai implementasi AI internal Rust sebagai fallback).
-
+2. Siapkan berkas `.env` dengan `DATABASE_URL`, `JWT_SECRET` (>= 32 karakter), serta `AI_SERVICE_URL=http://127.0.0.1:8001` (opsional, fallback ke Rust bila kosong).
 3. Jalankan server:
    ```bash
    cargo run
    ```
    Server Core Rust akan berjalan di `http://0.0.0.0:8000`.
 
----
-
-### 3. Menjalankan AI Service (Python FastAPI)
+#### 3. Menjalankan AI Service (Python FastAPI)
 
 1. Masuk ke direktori `backend/ai`:
    ```bash
    cd sistem-multi-usaha/backend/ai
    ```
-
 2. Buat virtual environment dan pasang dependensi:
    ```bash
    python -m venv venv
    source venv/bin/activate
    pip install -r requirements.txt
    ```
-
 3. Konfigurasi file `.env` (nilai `JWT_SECRET` **harus sama** dengan Core Rust agar token login dapat diverifikasi):
    ```env
    DATABASE_URL=postgresql://usaha_user:password_rahasia_anda@localhost:5432/usaha_db
@@ -155,56 +174,39 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
    GEMINI_API_KEY=
    GEMINI_MODEL=gemini-3.1-flash-lite
    ```
-   Isi `GEMINI_API_KEY` sendiri di `.env` lokal (buat di https://aistudio.google.com/apikey); jangan dikirim ke chat atau di-commit. Mode `auto` memakai Gemini bila key terisi; jika kosong, chat tetap menjawab dari analitik PostgreSQL. Mode lain: `gemini` (wajib key) dan `disabled`.
-   Skema database dikelola oleh Core Rust (`schema_database.sql`), jadi service AI tidak menjalankan Alembic/init DB saat start.
-
+   Isi `GEMINI_API_KEY` sendiri di `.env` lokal (buat di https://aistudio.google.com/apikey); jangan pernah di-commit. Mode `auto` memakai Gemini bila key terisi; jika kosong, chat tetap menjawab dari analitik PostgreSQL. Mode lain: `gemini` (wajib key) dan `disabled`.
+   Skema database dikelola oleh Core Rust (`schema_database.sql`), sehingga service AI tidak menjalankan migrasi skema saat start.
 4. Jalankan server:
    ```bash
    uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
    ```
    Dokumentasi OpenAPI Swagger tersedia di `http://localhost:8001/docs`.
 
-   Dengan `AI_SERVICE_URL` aktif di Core Rust, frontend tetap memanggil `http://localhost:8000/api/ai/*`; Core akan mem-proxy request ke service AI dan otomatis fallback ke implementasi Rust bila service AI tidak dapat dijangkau.
-
 5. Endpoint AI (semua membutuhkan header `Authorization: Bearer <token>`):
-   - `POST /api/ai/chat` — chatbot berbasis data PostgreSQL.
-   - `GET /api/ai/forecast/{unit_id}?horizon=7` — proyeksi omzet 7/30 hari.
-   - `GET /api/ai/forecast/{unit_id}/products?horizon=7` — prediksi permintaan per produk.
-   - `GET /api/ai/reallocation` — rekomendasi realokasi stok antar cabang.
-   - `GET /api/ai/anomali` — deteksi stok kritis, defisit, dan penurunan penjualan.
+   - `POST /api/ai/chat` — chatbot BI berbasis data PostgreSQL & Gemini.
+   - `GET /api/ai/conversations` & `GET /api/ai/conversations/{id}/messages` — riwayat percakapan AI.
+   - `GET /api/ai/forecast/{unit_id}?horizon=7` — proyeksi omzet (`horizon` mendukung penuh `1..30` hari).
+   - `GET /api/ai/forecast/{unit_id}/products?horizon=7` — prediksi permintaan per produk (`1..30` hari).
+   - `GET /api/ai/reallocation` — rekomendasi realokasi stok surplus→defisit antar cabang.
+   - `GET /api/ai/anomali` & `POST /api/ai/anomali/resolve` — deteksi & penyelesaian anomali stok kritis, defisit, serta penurunan penjualan.
    - `GET /api/ai/portfolio` — klasifikasi BCG dan kebijakan alokasi modal.
    - `POST /api/ai/what-if` — simulasi alokasi surplus kas antar unit.
 
----
-
-### 4. Menjalankan Frontend (Flutter)
+#### 4. Menjalankan Frontend (Flutter)
 
 1. Masuk ke direktori `frontend`:
    ```bash
    cd sistem-multi-usaha/frontend
    ```
-
 2. Ambil semua dependensi package:
    ```bash
    flutter pub get
    ```
-
 3. Jalankan aplikasi pada target pilihan Anda:
-   - **Web (Chrome / Edge):**
-     ```bash
-     flutter run -d chrome
-     ```
-   - **Desktop (Linux/macOS/Windows):**
-     ```bash
-     flutter run -d linux
-     ```
-   - **Mobile (Emulator / Perangkat Terhubung):**
-     ```bash
-     flutter run
-     ```
-
+   - **Web (Chrome / Edge):** `flutter run -d chrome`
+   - **Desktop (Linux/macOS/Windows):** `flutter run -d linux`
+   - **Mobile (Emulator / Perangkat Terhubung):** `flutter run`
 4. **Build untuk Produksi (Opsional):**
-   Jika ingin menyajikan Web Flutter langsung melalui backend Rust:
    ```bash
    flutter build web --release
    ```
@@ -212,13 +214,41 @@ Pastikan tools berikut sudah terinstal di sistem Anda:
 
 ---
 
+## 🧪 Pengujian Otomatis (Testing & Quality Assurance)
+
+Seluruh lapisan proyek dilengkapi test suite otomatis (unit test, integration test dengan PostgreSQL 16 ephemeral via Docker, serta widget/provider test Flutter):
+
+1. **Core Backend (Rust — 43 Unit Tests + 20 PostgreSQL Integration Tests):**
+   ```bash
+   cd sistem-multi-usaha/backend/core
+   cargo test
+   ```
+   > Integration test di `tests/postgres_integration.rs` secara otomatis membuat dan membersihkan kontainer PostgreSQL 16 sementara (*ephemeral*) apabila Docker aktif, mencakup uji konkurensi checkout, QRIS stock hold, batas diskon kasir, shift, refund/void idempoten, transfer stok, impor CSV, RBAC, dan isolasi multi-tenant.
+
+2. **AI & Analytics Service (Python — 27 Tests):**
+   ```bash
+   cd sistem-multi-usaha/backend/ai
+   pytest -v
+   ```
+   > Mencakup uji keamanan JWT & RBAC, kuota chat 3-fase & refund kuota saat LLM gagal, *custom horizon* `1..30`, filter kategori `jasa` pada deteksi anomali, dan simulasi portofolio.
+
+3. **Frontend Client (Flutter — 113 Tests + Static Analysis):**
+   ```bash
+   cd sistem-multi-usaha/frontend
+   flutter test
+   flutter analyze
+   ```
+   > Jika lingkungan lokal tidak membutuhkan sinkronisasi ulang pub (atau mengalami batasan izin symlink Windows di Linux), jalankan dengan `flutter test --no-pub && flutter analyze --no-pub`.
+
+---
+
 ## 📌 Fitur Unggulan
 
-- **Multi-Tenant & Multi-Branch:** Satu akun owner dapat mengelola tanpa batas unit toko/restoran/jasa.
-- **ACID-Compliant POS Engine:** Transaksi kasir divalidasi dengan Row-Level Lock PostgreSQL untuk mencegah *overselling* atau *race condition* stok.
-- **Smart Warehouse System:** Transfer stok antar cabang dengan alur verifikasi approval, stok opname, dan pengingat stok kritis otomatis.
-- **AI Business Insights:** Analisis sentimen performa, rekomendasi otomatis restok, dan peramalan tren omzet.
-- **Audit Logging:** Riwayat pelacakan modifikasi data dan aktivitas operasional untuk akuntabilitas.
+- **Multi-Tenant & Multi-Branch:** Satu akun owner dapat mengelola banyak unit usaha lintas sektor (Retail, F&B, Rental, Jasa) dengan isolasi data tenant & cabang yang ketat.
+- **ACID-Compliant POS & QRIS Soft-Hold:** Transaksi kasir divalidasi dengan *Row-Level Lock* PostgreSQL, shift kasir wajib, batas diskon role kasir, serta reservasi stok sementara untuk transaksi QRIS pending guna mencegah *overselling* dan *post-payment stockout*.
+- **Smart Warehouse System:** Transfer stok antar cabang dengan reservasi stok (`reserved_qty`) & alur approval berstatus, stok opname tervalidasi, dan deteksi stok kritis akurat (mengecualikan produk jasa).
+- **AI Business Insights:** Chatbot konsultan bisnis (Gemini + fallback PostgreSQL/Rust), peramalan omzet & produk `1–30` hari, realokasi stok otomatis, deteksi anomali, serta matriks portofolio BCG & simulasi *What-If*.
+- **Audit Logging & Keamanan Produksi:** Pencatatan audit aktivitas sensitif (termasuk transaksi ad-hoc & manajemen karyawan atomik), enkripsi kredensial AES-256-GCM, sanitasi error SQL, dan rate limiter adaptif.
 
 ---
 

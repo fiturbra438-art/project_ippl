@@ -16,6 +16,7 @@ pub struct AppState {
     pub is_production: bool,
     pub gobiz_encryption_key: String,
     pub gobiz_mock_mode: bool,
+    pub max_cashier_discount_percent: f64,
     pub qris_watcher_notify: Arc<Notify>,
 }
 
@@ -489,6 +490,31 @@ impl AppState {
         .await
         .expect("Migrasi view_ringkasan_unit_usaha gagal");
 
+        // Perbarui view_produk_stok_kritis agar mengecualikan item bertipe 'jasa'
+        sqlx::query(
+            "CREATE OR REPLACE VIEW view_produk_stok_kritis AS
+             SELECT
+                 i.id AS inventory_id,
+                 i.unit_id,
+                 u.nama AS nama_unit,
+                 p.id AS product_id,
+                 p.nama AS nama_produk,
+                 p.sku,
+                 p.harga_jual,
+                 p.harga_beli,
+                 i.qty AS stok_saat_ini,
+                 i.min_stock AS batas_minimum,
+                 (i.min_stock - i.qty) AS kebutuhan_restok
+             FROM inventories i
+             JOIN products p ON i.product_id = p.id
+             JOIN business_units u ON i.unit_id = u.id
+             WHERE i.qty <= i.min_stock
+               AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'",
+        )
+        .execute(&pool)
+        .await
+        .expect("Migrasi view_produk_stok_kritis gagal");
+
         // 1g-bis. Pastikan constraint stok non-negatif & fungsi/prosedur checkout selalu menghormati reserved_qty + agregasi deterministik
         sqlx::query(
             "DO $$ BEGIN
@@ -574,10 +600,15 @@ impl AppState {
                 v_unit_durasi VARCHAR(20);
                 v_catatan TEXT;
             BEGIN
-                SELECT has_pos INTO v_unit_ada FROM business_units WHERE id = p_unit_id;
+                SELECT has_pos INTO v_unit_ada FROM business_units WHERE id = p_unit_id AND status = true;
                 IF v_unit_ada IS NULL THEN
                     p_status_out := 'error';
-                    p_pesan_out := 'Unit usaha tidak ditemukan!';
+                    p_pesan_out := 'Unit usaha tidak ditemukan atau sedang non-aktif!';
+                    RETURN;
+                END IF;
+                IF NOT v_unit_ada THEN
+                    p_status_out := 'error';
+                    p_pesan_out := 'Fitur Kasir POS sedang dinonaktifkan pada unit usaha ini.';
                     RETURN;
                 END IF;
 
@@ -662,10 +693,11 @@ impl AppState {
                             CASE
                                 WHEN LOWER(v_unit_durasi) = 'hari' THEN now() + (v_durasi || ' days')::INTERVAL
                                 WHEN LOWER(v_unit_durasi) = 'minggu' THEN now() + (v_durasi || ' weeks')::INTERVAL
+                                WHEN LOWER(v_unit_durasi) = 'bulan' THEN now() + (v_durasi || ' months')::INTERVAL
                                 WHEN LOWER(v_unit_durasi) = 'menit' THEN now() + (v_durasi || ' minutes')::INTERVAL
                                 ELSE now() + (v_durasi || ' hours')::INTERVAL
                             END,
-                            v_durasi, COALESCE(v_unit_durasi, 'jam'), v_qty, 'active', v_catatan, now()
+                            v_durasi, COALESCE(v_unit_durasi, 'hari'), v_qty, 'active', v_catatan, now()
                         );
                     ELSIF LOWER(v_tipe) = 'jasa' THEN
                         INSERT INTO rental_service_orders (
@@ -674,8 +706,15 @@ impl AppState {
                         ) VALUES (
                             p_trx_id, p_unit_id, v_prod_id, COALESCE(v_custom_nama, 'Layanan Jasa'), 'service',
                             NULLIF(BTRIM(COALESCE(p_customer_name, '')), ''),
-                            now(), now() + (v_durasi || ' hours')::INTERVAL,
-                            v_durasi, COALESCE(v_unit_durasi, 'jam'), v_qty, 'in_progress', v_catatan, now()
+                            now(),
+                            CASE
+                                WHEN LOWER(v_unit_durasi) = 'hari' THEN now() + (v_durasi || ' days')::INTERVAL
+                                WHEN LOWER(v_unit_durasi) = 'minggu' THEN now() + (v_durasi || ' weeks')::INTERVAL
+                                WHEN LOWER(v_unit_durasi) = 'bulan' THEN now() + (v_durasi || ' months')::INTERVAL
+                                WHEN LOWER(v_unit_durasi) = 'menit' THEN now() + (v_durasi || ' minutes')::INTERVAL
+                                ELSE now() + (v_durasi || ' hours')::INTERVAL
+                            END,
+                            v_durasi, COALESCE(v_unit_durasi, 'hari'), v_qty, 'in_progress', v_catatan, now()
                         );
                     END IF;
                 END LOOP;
@@ -789,6 +828,12 @@ impl AppState {
         .execute(&pool)
         .await
         .expect("Gagal menambah kolom gobiz_merchant_id pada qris_payments");
+        sqlx::query(
+            "ALTER TABLE qris_payments ADD COLUMN IF NOT EXISTS stock_reserved BOOLEAN NOT NULL DEFAULT false",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal menambah kolom stock_reserved pada qris_payments");
         sqlx::query(
             "UPDATE qris_payments q
              SET gobiz_merchant_id = c.gobiz_merchant_id
@@ -1006,6 +1051,12 @@ impl AppState {
                 .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false);
 
+        let max_cashier_discount_percent = std::env::var("MAX_CASHIER_DISCOUNT_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+            .unwrap_or(20.0);
+
         Self {
             db: pool,
             jwt_secret,
@@ -1020,6 +1071,7 @@ impl AppState {
             is_production,
             gobiz_encryption_key,
             gobiz_mock_mode,
+            max_cashier_discount_percent,
             qris_watcher_notify: Arc::new(Notify::new()),
         }
     }

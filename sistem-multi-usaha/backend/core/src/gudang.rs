@@ -361,15 +361,19 @@ pub async fn create_permintaan_stok(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<PermintaanStokModel> {
-                status: "error".to_string(),
-                message: format!("Gagal menyimpan pengajuan: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal menyimpan permintaan stok unit #{}: {}", payload.unit_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<PermintaanStokModel> {
+                    status: "error".to_string(),
+                    message: "Gagal menyimpan pengajuan permintaan stok.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -409,11 +413,13 @@ pub async fn update_status_permintaan(
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi update_status_permintaan #{}: {}", id, e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<PermintaanStokModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal memulai transaksi database: {e}"),
+                    message: "Gagal memproses permintaan stok.".to_string(),
                     data: None,
                 }),
             )
@@ -436,11 +442,13 @@ pub async fn update_status_permintaan(
         Ok(r) => r,
         Err(e) => {
             let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal membaca permintaan stok #{}: {}", id, e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<PermintaanStokModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal membaca permintaan stok: {e}"),
+                    message: "Gagal membaca data permintaan stok.".to_string(),
                     data: None,
                 }),
             )
@@ -568,11 +576,13 @@ pub async fn update_status_permintaan(
             Ok(q) => q,
             Err(e) => {
                 let _ = tx.rollback().await;
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal memperbarui stok inventori permintaan #{}: {}", id, e);
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ApiResponse::<PermintaanStokModel> {
                         status: "error".to_string(),
-                        message: format!("Gagal memperbarui stok inventori: {e}"),
+                        message: "Gagal memperbarui stok inventori.".to_string(),
                         data: None,
                     }),
                 )
@@ -597,11 +607,13 @@ pub async fn update_status_permintaan(
         .await
         {
             let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mencatat riwayat mutasi masuk permintaan #{}: {}", id, e);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<PermintaanStokModel> {
                     status: "error".to_string(),
-                    message: format!("Gagal mencatat riwayat mutasi masuk: {e}"),
+                    message: "Gagal mencatat riwayat mutasi stok masuk.".to_string(),
                     data: None,
                 }),
             )
@@ -627,11 +639,13 @@ pub async fn update_status_permintaan(
     .await
     {
         let _ = tx.rollback().await;
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal memperbarui status permintaan stok #{}: {}", id, e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<PermintaanStokModel> {
                 status: "error".to_string(),
-                message: format!("Gagal memperbarui status permintaan stok: {e}"),
+                message: "Gagal memperbarui status permintaan stok.".to_string(),
                 data: None,
             }),
         )
@@ -667,11 +681,13 @@ pub async fn update_status_permintaan(
     .await;
 
     if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit persetujuan restok #{}: {}", id, e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<PermintaanStokModel> {
                 status: "error".to_string(),
-                message: format!("Gagal commit persetujuan restok: {e}"),
+                message: "Gagal menyelesaikan pemrosesan permintaan stok.".to_string(),
                 data: None,
             }),
         )
@@ -1426,15 +1442,17 @@ pub async fn list_transfer_stok(
     let rows = match rows {
         Ok(rows) => rows,
         Err(error) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memuat daftar transfer stok: {}", error);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<Vec<TransferStokModel>> {
                     status: "error".to_string(),
-                    message: format!("Gagal mengambil transfer stok: {error}"),
+                    message: "Gagal mengambil data transfer stok.".to_string(),
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
         }
     };
     let hasil: Vec<TransferStokModel> = rows
@@ -1694,15 +1712,24 @@ pub async fn create_transfer_stok(
             }),
         )
             .into_response(),
-        Err((status, message)) => (
-            status,
-            Json(ApiResponse::<TransferStokModel> {
-                status: "error".to_string(),
-                message,
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err((status, message)) => {
+            let safe_message = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal membuat transfer stok: {}", message);
+                "Gagal membuat permintaan transfer stok.".to_string()
+            } else {
+                message
+            };
+            (
+                status,
+                Json(ApiResponse::<TransferStokModel> {
+                    status: "error".to_string(),
+                    message: safe_message,
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1958,15 +1985,24 @@ pub async fn update_status_transfer(
             }),
         )
             .into_response(),
-        Err((status, message)) => (
-            status,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message,
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err((status, message)) => {
+            let safe_message = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal memperbarui status transfer #{}: {}", id, message);
+                "Gagal memperbarui status transfer stok.".to_string()
+            } else {
+                message
+            };
+            (
+                status,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: safe_message,
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 

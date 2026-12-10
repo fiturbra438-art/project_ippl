@@ -103,77 +103,81 @@ pub async fn get_dashboard_summary(
         _ => PaketLangganan::Pro,
     };
 
-    // Ambil unit usaha: Jika karyawan/manajer, batasi hanya unit yang diizinkan untuknya
-    let usaha_rows = if is_owner {
-        sqlx::query_as::<_, (i32, String, String, Option<String>)>(
-            "SELECT id, nama, jenis_usaha, kategori_portofolio 
-             FROM business_units 
-             WHERE owner_id = $1",
-        )
-        .bind(owner_id as i32)
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default()
-    } else {
-        sqlx::query_as::<_, (i32, String, String, Option<String>)>(
-            "SELECT u.id, u.nama, u.jenis_usaha, u.kategori_portofolio 
+    // Agregasi tunggal (CTE) untuk menghindari N+1 query per unit usaha
+    let agg_rows = sqlx::query_as::<
+        _,
+        (
+            i32,
+            String,
+            String,
+            Option<String>,
+            rust_decimal::Decimal,
+            rust_decimal::Decimal,
+            rust_decimal::Decimal,
+            rust_decimal::Decimal,
+        ),
+    >(
+        "WITH scoped_units AS (
+             SELECT u.id, u.nama, u.jenis_usaha, u.kategori_portofolio
              FROM business_units u
-             JOIN user_units uu ON uu.unit_id = u.id
-             WHERE u.owner_id = $1 AND uu.user_id = $2",
-        )
-        .bind(owner_id as i32)
-        .bind(claims.user_id as i32)
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default()
-    };
+             WHERE u.owner_id = $1
+               AND ($2 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.unit_id = u.id AND uu.user_id = $3))
+         ),
+         pos_agg AS (
+             SELECT t.unit_id, COALESCE(SUM(t.total), 0) AS pendapatan_pos
+             FROM transactions t
+             JOIN scoped_units su ON su.id = t.unit_id
+             WHERE t.status = 'selesai'
+             GROUP BY t.unit_id
+         ),
+         ref_agg AS (
+             SELECT t.unit_id, COALESCE(SUM(r.jumlah), 0) AS total_refund
+             FROM transaction_refunds r
+             JOIN transactions t ON t.id = r.transaction_id
+             JOIN scoped_units su ON su.id = t.unit_id
+             GROUP BY t.unit_id
+         ),
+         cf_agg AS (
+             SELECT c.unit_id,
+                    COALESCE(SUM(CASE WHEN c.jenis = 'masuk' THEN c.jumlah ELSE 0 END), 0) AS cash_masuk,
+                    COALESCE(SUM(CASE WHEN c.jenis = 'keluar' THEN c.jumlah ELSE 0 END), 0) AS cash_keluar
+             FROM cash_flows c
+             JOIN scoped_units su ON su.id = c.unit_id
+             GROUP BY c.unit_id
+         )
+         SELECT su.id,
+                su.nama,
+                su.jenis_usaha,
+                su.kategori_portofolio,
+                COALESCE(p.pendapatan_pos, 0),
+                COALESCE(r.total_refund, 0),
+                COALESCE(cf.cash_masuk, 0),
+                COALESCE(cf.cash_keluar, 0)
+         FROM scoped_units su
+         LEFT JOIN pos_agg p ON p.unit_id = su.id
+         LEFT JOIN ref_agg r ON r.unit_id = su.id
+         LEFT JOIN cf_agg cf ON cf.unit_id = su.id
+         ORDER BY su.id ASC",
+    )
+    .bind(owner_id as i32)
+    .bind(is_owner)
+    .bind(claims.user_id as i32)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
 
-    let total_unit = usaha_rows.len();
-    let mut unit_performa: Vec<UnitPerformaItem> = Vec::new();
+    let total_unit = agg_rows.len();
+    let mut unit_performa: Vec<UnitPerformaItem> = Vec::with_capacity(total_unit);
     let mut total_pendapatan = 0.0;
     let mut total_pengeluaran = 0.0;
 
-    for u in usaha_rows {
-        // Hitung pendapatan riil dari transactions tabel PostgreSQL
-        let p_decimal: Option<rust_decimal::Decimal> = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(total), 0) FROM transactions WHERE unit_id = $1 AND status = 'selesai'"
-        )
-        .bind(u.0)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
-        let pendapatan_pos = p_decimal.and_then(|d| d.to_f64()).unwrap_or(0.0);
-        let refund_unit: Option<rust_decimal::Decimal> = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(r.jumlah), 0)
-             FROM transaction_refunds r
-             JOIN transactions t ON t.id = r.transaction_id
-             WHERE t.unit_id = $1",
-        )
-        .bind(u.0)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
-        let refund = refund_unit.and_then(|d| d.to_f64()).unwrap_or(0.0);
+    for (uid, nama, jenis_usaha, kat_opt, pos_dec, ref_dec, masuk_dec, keluar_dec) in agg_rows {
+        let pendapatan_pos = pos_dec.to_f64().unwrap_or(0.0);
+        let refund = ref_dec.to_f64().unwrap_or(0.0);
+        let cash_masuk = masuk_dec.to_f64().unwrap_or(0.0);
+        let pengeluaran = keluar_dec.to_f64().unwrap_or(0.0);
 
-        // Pendapatan & pengeluaran manual dari tabel cash_flows
-        let cash_masuk: Option<rust_decimal::Decimal> = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(jumlah), 0) FROM cash_flows WHERE unit_id = $1 AND jenis = 'masuk'",
-        )
-        .bind(u.0)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
-        let cash_keluar: Option<rust_decimal::Decimal> = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(jumlah), 0) FROM cash_flows WHERE unit_id = $1 AND jenis = 'keluar'",
-        )
-        .bind(u.0)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None);
-
-        let pendapatan =
-            (pendapatan_pos - refund) + cash_masuk.and_then(|d| d.to_f64()).unwrap_or(0.0);
-        let pengeluaran = cash_keluar.and_then(|d| d.to_f64()).unwrap_or(0.0);
+        let pendapatan = (pendapatan_pos - refund) + cash_masuk;
         let laba = pendapatan - pengeluaran;
         let margin = if pendapatan > 0.0 {
             (laba / pendapatan) * 100.0
@@ -185,10 +189,10 @@ pub async fn get_dashboard_summary(
         total_pengeluaran += pengeluaran;
 
         unit_performa.push(UnitPerformaItem {
-            id: u.0 as i64,
-            nama: u.1,
-            jenis_usaha: u.2,
-            kategori_portofolio: u.3.unwrap_or_else(|| "Star".to_string()),
+            id: uid as i64,
+            nama,
+            jenis_usaha,
+            kategori_portofolio: kat_opt.unwrap_or_else(|| "Star".to_string()),
             pendapatan,
             pengeluaran,
             laba_bersih: laba,
@@ -203,24 +207,22 @@ pub async fn get_dashboard_summary(
         0.0
     };
 
-    // Hitung produk kritis dari view PostgreSQL (disesuaikan dengan peran pengguna)
-    let total_produk_kritis: i64 = if is_owner {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM view_produk_stok_kritis WHERE unit_id IN (SELECT id FROM business_units WHERE owner_id = $1)",
-        )
-        .bind(owner_id as i32)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0)
-    } else {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM view_produk_stok_kritis WHERE unit_id IN (SELECT unit_id FROM user_units WHERE user_id = $1)",
-        )
-        .bind(claims.user_id as i32)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0)
-    };
+    // Hitung produk kritis dari view PostgreSQL (disesuaikan peran & mengecualikan jasa)
+    let total_produk_kritis: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM view_produk_stok_kritis v
+         JOIN business_units b ON b.id = v.unit_id
+         JOIN products p ON p.id = v.product_id
+         WHERE b.owner_id = $1
+           AND ($2 OR EXISTS(SELECT 1 FROM user_units uu WHERE uu.unit_id = b.id AND uu.user_id = $3))
+           AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'",
+    )
+    .bind(owner_id as i32)
+    .bind(is_owner)
+    .bind(claims.user_id as i32)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
 
     let res = KonsolidasiDashboardResponse {
         total_unit_usaha: total_unit,

@@ -188,15 +188,22 @@ impl LimiterStore {
         if self.ops_since_sweep >= SWEEP_OP_INTERVAL || due_by_time || over_cap {
             self.sweep_expired(now);
             if self.buckets.len() >= MAX_TRACKED_KEYS {
-                // Hard cap eviction: buang 25% entri paling lama agar RAM tetap terikat di bawah DDoS
+                // Hard cap eviction: utamakan membuang entri spray ber-hit rendah yang paling lama
+                // agar bucket akun/IP yang sedang diblokir (hit tinggi) tidak tereviction sebelum window berakhir.
                 let drop_count = self.buckets.len() / 4;
-                let mut oldest: Vec<(String, Instant)> = self
+                let mut candidates: Vec<(String, usize, Instant)> = self
                     .buckets
                     .iter()
-                    .map(|(k, b)| (k.clone(), b.timestamps.last().copied().unwrap_or(now)))
+                    .map(|(k, b)| {
+                        (
+                            k.clone(),
+                            b.timestamps.len(),
+                            b.timestamps.last().copied().unwrap_or(now),
+                        )
+                    })
                     .collect();
-                oldest.sort_by_key(|(_, ts)| *ts);
-                for (k, _) in oldest.into_iter().take(drop_count) {
+                candidates.sort_by_key(|(_, hits, ts)| (*hits, *ts));
+                for (k, _, _) in candidates.into_iter().take(drop_count) {
                     self.buckets.remove(&k);
                 }
             }
@@ -549,6 +556,36 @@ mod tests {
             "buckets len {} melebihi hard cap {}",
             guard.buckets.len(),
             MAX_TRACKED_KEYS
+        );
+    }
+
+    #[test]
+    fn hard_cap_eviction_preserves_high_hit_blocked_buckets_over_single_hit_spray() {
+        let limiter = RateLimiter::new();
+        let window = Duration::from_secs(900);
+        let start = Instant::now();
+
+        // Akun target terkena rate-limit (5 hit) di awal
+        for _ in 0..5 {
+            assert!(limiter.allow_at("owner-login:akun:target@test.id", 5, window, start));
+        }
+        assert!(!limiter.allow_at("owner-login:akun:target@test.id", 5, window, start));
+
+        // Simulasikan flooding 8500 akun acak 1-hit untuk memicu hard-cap eviction
+        for i in 0..(MAX_TRACKED_KEYS + 300) {
+            let key = format!("owner-login:akun:spray{i}@test.id");
+            assert!(limiter.allow_at(&key, 5, window, start + Duration::from_millis(i as u64 + 1)));
+        }
+
+        // Bucket target yang diblokir harus tetap bertahan dan tetap ditolak
+        assert!(
+            !limiter.allow_at(
+                "owner-login:akun:target@test.id",
+                5,
+                window,
+                start + Duration::from_secs(30)
+            ),
+            "Bucket ber-hit tinggi tidak boleh tergusur lebih dulu oleh key spray 1-hit"
         );
     }
 }

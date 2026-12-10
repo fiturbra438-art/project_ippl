@@ -117,3 +117,79 @@ def test_resolved_keys_uses_savepoint_and_returns_empty_on_db_error():
     result = anomaly._resolved_keys(_FakeDb(), owner_id=1)
     assert entered["nested"] is True
     assert result == set()
+
+
+def test_generate_forecast_honors_custom_horizon_without_silent_fallback():
+    mock_db = MagicMock()
+    unit_res = MagicMock()
+    unit_res.mappings.return_value.first.return_value = {"id": 1, "nama": "Cabang Utama"}
+    sales_res = MagicMock()
+    sales_res.mappings.return_value.all.return_value = []
+    mock_db.execute.side_effect = [unit_res, sales_res]
+
+    res = forecasting.generate_forecast(mock_db, unit_id=1, owner_id=1, horizon=14)
+    assert res is not None
+    assert res["horizon_hari"] == 14
+    assert len(res["proyeksi"]) == 14
+
+
+def test_detect_anomalies_filters_out_service_category_in_sql():
+    mock_db = MagicMock()
+    mock_db.begin_nested.return_value.__enter__ = MagicMock(return_value=None)
+    mock_db.begin_nested.return_value.__exit__ = MagicMock(return_value=False)
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
+    mock_db.execute.return_value.mappings.return_value.all.return_value = []
+
+    anomaly.detect_anomalies(mock_db, owner_id=1)
+    sql_statements = [str(call.args[0]) for call in mock_db.execute.call_args_list]
+    critical_queries = [s for s in sql_statements if "view_produk_stok_kritis" in s]
+    assert critical_queries
+    assert "jasa" in critical_queries[0].lower()
+
+
+def test_build_reply_refunds_quota_when_llm_provider_fails(monkeypatch):
+    from app.security import Claims
+    from app.services import insight_ai
+
+    monkeypatch.setenv("AI_CHAT_MODE", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-dummy-key")
+    monkeypatch.setattr(
+        insight_ai,
+        "_generate_with_gemini",
+        lambda *_a, **_kw: (_ for _ in ()).throw(insight_ai.ProviderUnavailable()),
+    )
+
+    mock_db = MagicMock()
+    quota_res = MagicMock()
+    quota_res.scalar_one_or_none.return_value = 19
+    summary_res = MagicMock()
+    summary_res.mappings.return_value.one.return_value = {
+        "units": 1,
+        "products": 2,
+        "revenue": 100000,
+    }
+    empty_rows = MagicMock()
+    empty_rows.mappings.return_value.all.return_value = []
+    mock_db.execute.side_effect = [
+        MagicMock(),  # SET LOCAL lock_timeout
+        MagicMock(),  # SET LOCAL statement_timeout
+        quota_res,    # UPDATE users RETURNING sisa_kuota_ai
+        summary_res,  # summary
+        empty_rows,   # units
+        empty_rows,   # low_stock
+        MagicMock(),  # _refund_quota UPDATE users + 1
+    ]
+
+    claims = Claims(
+        sub="owner@test.id",
+        user_id=1,
+        role="owner",
+        owner_id=1,
+        tier="pro",
+        exp=9999999999,
+    )
+    with pytest.raises(insight_ai.ProviderUnavailable):
+        insight_ai.build_reply(mock_db, claims, "Ringkas performa", conversation_id=None)
+
+    executed_sql = [str(call.args[0]) for call in mock_db.execute.call_args_list]
+    assert any("sisa_kuota_ai = COALESCE(sisa_kuota_ai, 0) + 1" in s for s in executed_sql)

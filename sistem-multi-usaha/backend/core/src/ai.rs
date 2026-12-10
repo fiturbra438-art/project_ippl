@@ -542,10 +542,7 @@ pub async fn get_forecast(
             .into_response();
     };
 
-    let horizon = match query.horizon {
-        Some(30) => 30,
-        _ => 7,
-    };
+    let horizon = query.horizon.unwrap_or(7).clamp(1, 30);
 
     let avg_omzet_decimal: Option<rust_decimal::Decimal> = sqlx::query_scalar(
         "SELECT COALESCE(
@@ -651,10 +648,7 @@ pub async fn get_product_forecast(
             .into_response();
     };
 
-    let horizon = match query.horizon {
-        Some(30) => 30,
-        _ => 7,
-    };
+    let horizon = query.horizon.unwrap_or(7).clamp(1, 30);
 
     let rows = sqlx::query_as::<_, (i32, String, i32, i32, rust_decimal::Decimal)>(
         "SELECT p.id, p.nama, i.qty, i.min_stock,
@@ -775,7 +769,9 @@ pub async fn get_anomali(State(state): State<Arc<AppState>>, claims: Claims) -> 
                 v.stok_saat_ini, v.batas_minimum, v.kebutuhan_restok, v.harga_beli
          FROM view_produk_stok_kritis v
          JOIN business_units b ON v.unit_id = b.id
-         WHERE b.owner_id = $1",
+         JOIN products p ON p.id = v.product_id
+         WHERE b.owner_id = $1
+           AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'",
     )
     .bind(owner_id as i32)
     .fetch_all(&state.db)
@@ -964,7 +960,8 @@ pub async fn get_reallocation(
             rust_decimal::Decimal,
         ),
     >(
-        "SELECT i.product_id, p.nama, p.harga_beli, i.unit_id, b.nama, i.qty, i.min_stock,
+        "SELECT i.product_id, p.nama, p.harga_beli, i.unit_id, b.nama,
+                GREATEST(i.qty - COALESCE(i.reserved_qty, 0), 0) AS qty, i.min_stock,
                 COALESCE((
                     SELECT SUM(GREATEST(ti.qty - COALESCE((SELECT SUM(ri.qty) FROM transaction_refund_items ri WHERE ri.transaction_item_id = ti.id), 0), 0))::numeric
                     FROM transaction_items ti
@@ -975,7 +972,8 @@ pub async fn get_reallocation(
          FROM inventories i
          JOIN products p ON p.id = i.product_id
          JOIN business_units b ON b.id = i.unit_id
-         WHERE b.owner_id = $1",
+         WHERE b.owner_id = $1
+           AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'",
     )
     .bind(claims.owner_id as i32)
     .fetch_all(&state.db)
@@ -1014,47 +1012,102 @@ pub async fn get_reallocation(
         });
     }
 
-    let mut recs = Vec::new();
+    let mut recs: Vec<(f64, serde_json::Value)> = Vec::new();
     let mut next_id = 1i64;
     for (pid, units) in by_product {
-        let mut surplus: Vec<&UnitStock> = units
+        let mut surplus: Vec<UnitStock> = units
             .iter()
             .filter(|u| u.avg_daily > 0.0 && u.days_cover > 30.0)
+            .map(|u| UnitStock {
+                unit_id: u.unit_id,
+                nama_unit: u.nama_unit.clone(),
+                nama_produk: u.nama_produk.clone(),
+                harga_beli: u.harga_beli,
+                qty: u.qty,
+                min_stock: u.min_stock,
+                avg_daily: u.avg_daily,
+                days_cover: u.days_cover,
+            })
             .collect();
-        let mut deficit: Vec<&UnitStock> = units
+        let mut deficit: Vec<UnitStock> = units
             .iter()
             .filter(|u| u.avg_daily > 0.0 && u.days_cover < 7.0)
+            .map(|u| UnitStock {
+                unit_id: u.unit_id,
+                nama_unit: u.nama_unit.clone(),
+                nama_produk: u.nama_produk.clone(),
+                harga_beli: u.harga_beli,
+                qty: u.qty,
+                min_stock: u.min_stock,
+                avg_daily: u.avg_daily,
+                days_cover: u.days_cover,
+            })
             .collect();
         surplus.sort_by(|a, b| b.days_cover.total_cmp(&a.days_cover));
         deficit.sort_by(|a, b| a.days_cover.total_cmp(&b.days_cover));
 
-        if let (Some(sup), Some(def)) = (surplus.first(), deficit.first()) {
-            if sup.unit_id != def.unit_id {
+        for sup in &mut surplus {
+            let mut idx = 0usize;
+            while idx < deficit.len() {
+                if sup.unit_id == deficit[idx].unit_id {
+                    idx += 1;
+                    continue;
+                }
                 let s_qty = (((sup.days_cover - 30.0) * sup.avg_daily) as i32).max(0);
-                let d_qty = (((7.0 - def.days_cover) * def.avg_daily) as i32).max(0);
+                let d_qty = (((7.0 - deficit[idx].days_cover) * deficit[idx].avg_daily) as i32).max(0);
                 let movable = s_qty.min(d_qty).min((sup.qty - sup.min_stock).max(0));
-                if movable >= 1 {
-                    let hemat = ((movable as f64) * sup.harga_beli * 100.0).round() / 100.0;
-                    recs.push(serde_json::json!({
+                if movable < 1 {
+                    if s_qty < 1 || (sup.qty - sup.min_stock) < 1 {
+                        break;
+                    }
+                    idx += 1;
+                    continue;
+                }
+
+                let hemat = ((movable as f64) * sup.harga_beli * 100.0).round() / 100.0;
+                recs.push((
+                    hemat,
+                    serde_json::json!({
                         "id": next_id,
                         "product_id": pid,
                         "nama_produk": sup.nama_produk,
                         "unit_sumber_id": sup.unit_id,
                         "unit_sumber": sup.nama_unit,
-                        "unit_tujuan_id": def.unit_id,
-                        "unit_tujuan": def.nama_unit,
+                        "unit_tujuan_id": deficit[idx].unit_id,
+                        "unit_tujuan": deficit[idx].nama_unit,
                         "jumlah_pindah": movable,
                         "alasan_ai": format!(
                             "Stok di {} cukup untuk {:.0} hari, sedangkan {} hanya {:.1} hari. Pindahkan {} unit untuk mencegah stockout.",
-                            sup.nama_unit, sup.days_cover, def.nama_unit, def.days_cover, movable
+                            sup.nama_unit, sup.days_cover, deficit[idx].nama_unit, deficit[idx].days_cover, movable
                         ),
                         "estimasi_hemat_biaya": hemat,
-                    }));
-                    next_id += 1;
+                    }),
+                ));
+                next_id += 1;
+
+                sup.qty -= movable;
+                sup.days_cover = if sup.avg_daily > 0.0 {
+                    (sup.qty as f64) / sup.avg_daily
+                } else {
+                    0.0
+                };
+                deficit[idx].qty += movable;
+                deficit[idx].days_cover = if deficit[idx].avg_daily > 0.0 {
+                    (deficit[idx].qty as f64) / deficit[idx].avg_daily
+                } else {
+                    0.0
+                };
+                if deficit[idx].days_cover >= 7.0 {
+                    deficit.remove(idx);
+                } else {
+                    idx += 1;
                 }
             }
         }
     }
+
+    recs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let recs: Vec<serde_json::Value> = recs.into_iter().map(|(_, v)| v).collect();
 
     (
         StatusCode::OK,
@@ -1240,7 +1293,19 @@ pub async fn what_if(
             .into_response();
     };
 
-    let persen = payload.persen_alokasi.clamp(0.0, 100.0);
+    if !payload.persen_alokasi.is_finite() || !(0.0..=100.0).contains(&payload.persen_alokasi) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<serde_json::Value> {
+                status: "error".to_string(),
+                message: "Persentase alokasi harus antara 0 hingga 100.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let persen = payload.persen_alokasi;
     let surplus = (pend.to_f64().unwrap_or(0.0) - peng.to_f64().unwrap_or(0.0)).max(0.0);
     let modal = surplus * (persen / 100.0);
     let kenaikan = modal * 1.85;

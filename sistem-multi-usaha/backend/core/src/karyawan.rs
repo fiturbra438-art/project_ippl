@@ -270,6 +270,23 @@ pub async fn create_karyawan(
         PeranPengguna::Owner => unreachable!(),
     };
 
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi create_karyawan: {}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<KaryawanAccount> {
+                    status: "error".to_string(),
+                    message: "Gagal memproses pendaftaran karyawan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
     let user_row: Result<(i32,), sqlx::Error> = sqlx::query_as(
         "INSERT INTO users (owner_id, nama, email, password_hash, role, aktif, created_at)
          VALUES ($1, $2, $3, $4, $5, true, now())
@@ -280,12 +297,13 @@ pub async fn create_karyawan(
     .bind(&payload.email)
     .bind(&password_hash)
     .bind(role_str)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await;
 
     let user_id = match user_row {
         Ok(r) => r.0,
         Err(e) => {
+            let _ = tx.rollback().await;
             tracing::error!("Gagal mendaftarkan karyawan: {}", e);
             return (
                 StatusCode::BAD_REQUEST,
@@ -299,17 +317,36 @@ pub async fn create_karyawan(
         }
     };
 
-    // Hubungkan karyawan ke unit usaha di tabel `user_units`
+    // Hubungkan karyawan ke unit usaha di tabel `user_units` secara atomik
     for uid in &unique_unit_ids {
-        let _ = sqlx::query("INSERT INTO user_units (user_id, unit_id) VALUES ($1, $2)")
+        if let Err(e) = sqlx::query("INSERT INTO user_units (user_id, unit_id) VALUES ($1, $2)")
             .bind(user_id)
             .bind(*uid as i32)
-            .execute(&state.db)
-            .await;
+            .execute(&mut *tx)
+            .await
+        {
+            let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!(
+                "Gagal menetapkan akses unit #{} untuk karyawan baru #{}: {}",
+                uid,
+                user_id,
+                e
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<KaryawanAccount> {
+                    status: "error".to_string(),
+                    message: "Gagal menetapkan hak akses unit karyawan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
     }
 
-    // Catat Audit Trail
-    let _ = sqlx::query(
+    // Catat Audit Trail dalam transaksi yang sama
+    if let Err(e) = sqlx::query(
         "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail, waktu)
          VALUES ($1, $2, $3, 'Daftarkan Karyawan', 'Pengguna', $4, $5, now())",
     )
@@ -321,8 +358,36 @@ pub async fn create_karyawan(
         "Membuat akun karyawan {} sebagai {}",
         payload.email, role_str
     ))
-    .execute(&state.db)
-    .await;
+    .execute(&mut *tx)
+    .await
+    {
+        let _ = tx.rollback().await;
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal mencatat audit log pendaftaran karyawan: {}", e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<KaryawanAccount> {
+                status: "error".to_string(),
+                message: "Gagal menyelesaikan pendaftaran karyawan.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit pendaftaran karyawan #{}: {}", user_id, e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<KaryawanAccount> {
+                status: "error".to_string(),
+                message: "Gagal menyimpan akun karyawan baru.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
 
     let new_karyawan = KaryawanAccount {
         id: user_id as i64,
@@ -658,18 +723,56 @@ pub async fn delete_karyawan(
         }
     }
 
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memulai transaksi hapus karyawan #{}: {}", id, e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Gagal menghapus akun karyawan.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
     let res = sqlx::query("DELETE FROM users WHERE id = $1 AND role != 'owner' AND owner_id = $2")
         .bind(id as i32)
         .bind(owner_id as i32)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await;
 
     match res {
         Ok(result) if result.rows_affected() > 0 => {
-            let _ = sqlx::query("DELETE FROM user_units WHERE user_id = $1")
-                .bind(id as i32)
-                .execute(&state.db)
-                .await;
+            let _ = sqlx::query(
+                "INSERT INTO audit_logs (owner_id, aktor, role, aksi, modul, target, detail, waktu)
+                 VALUES ($1, $2, $3, 'Hapus Karyawan', 'Pengguna', $4, $5, now())",
+            )
+            .bind(owner_id as i32)
+            .bind(&claims.sub)
+            .bind(&claims.role)
+            .bind(format!("Karyawan #{}", id))
+            .bind(format!("Menghapus akun karyawan #{} (role: {})", id, target_role))
+            .execute(&mut *tx)
+            .await;
+
+            if let Err(e) = tx.commit().await {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal commit hapus karyawan #{}: {}", id, e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<()> {
+                        status: "error".to_string(),
+                        message: "Gagal menghapus akun karyawan.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
 
             (
                 StatusCode::OK,
@@ -681,16 +784,20 @@ pub async fn delete_karyawan(
             )
                 .into_response()
         }
-        Ok(_) => (
-            StatusCode::NOT_FOUND,
-            Json(ApiResponse::<()> {
-                status: "error".to_string(),
-                message: "Akun karyawan tidak ditemukan atau sudah dihapus.".to_string(),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Ok(_) => {
+            let _ = tx.rollback().await;
+            (
+                StatusCode::NOT_FOUND,
+                Json(ApiResponse::<()> {
+                    status: "error".to_string(),
+                    message: "Akun karyawan tidak ditemukan atau sudah dihapus.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
         Err(e) => {
+            let _ = tx.rollback().await;
             state.metrics.inc_db_error();
             tracing::error!("Gagal menghapus karyawan #{}: {}", id, e);
             (

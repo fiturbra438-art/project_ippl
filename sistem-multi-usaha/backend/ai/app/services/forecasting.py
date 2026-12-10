@@ -80,7 +80,7 @@ def generate_forecast(
     if not unit:
         return None
 
-    horizon = 7 if horizon not in (7, 30) else horizon
+    horizon = max(1, min(30, int(horizon)))
     lookback = 90
     rows = db.execute(
         text(
@@ -165,7 +165,7 @@ def generate_product_forecast(
     if not unit:
         return None
 
-    horizon = 7 if horizon not in (7, 30) else horizon
+    horizon = max(1, min(30, int(horizon)))
     rows = db.execute(
         text(
             """
@@ -295,6 +295,7 @@ def generate_reallocation(db: Session, owner_id: int) -> list[dict]:
                 GROUP BY ti.product_id, t.unit_id
             ) s ON s.product_id = i.product_id AND s.unit_id = i.unit_id
             WHERE b.owner_id = :owner_id
+              AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
             """
         ),
         {"owner_id": owner_id},

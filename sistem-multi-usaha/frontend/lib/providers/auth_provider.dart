@@ -295,6 +295,14 @@ class AuthProvider extends ChangeNotifier {
     return 'Gagal terhubung ke backend server.';
   }
 
+  void cancel2FA() {
+    _isAwaiting2FA = false;
+    _tempEmail = '';
+    _tempPassword = '';
+    _lastError = null;
+    notifyListeners();
+  }
+
   void logout({String? errorMessage}) {
     _currentUser = null;
     _isAwaiting2FA = false;

@@ -335,14 +335,25 @@ LEFT JOIN (
     FROM transactions
     GROUP BY unit_id
 ) tx ON tx.unit_id = u.id
-LEFT JOIN (
-    SELECT
-        unit_id,
-        COUNT(DISTINCT product_id) AS total_item_terdaftar,
-        COALESCE(SUM(CASE WHEN qty <= min_stock THEN 1 ELSE 0 END), 0) AS jumlah_stok_kritis
-    FROM inventories
-    GROUP BY unit_id
-) inv ON inv.unit_id = u.id;
+    LEFT JOIN (
+        SELECT
+            i.unit_id,
+            COUNT(DISTINCT i.product_id) AS total_item_terdaftar,
+            COALESCE(
+                SUM(
+                    CASE
+                        WHEN LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
+                             AND i.qty <= i.min_stock
+                        THEN 1
+                        ELSE 0
+                    END
+                ),
+                0
+            ) AS jumlah_stok_kritis
+        FROM inventories i
+        JOIN products p ON p.id = i.product_id
+        GROUP BY i.unit_id
+    ) inv ON inv.unit_id = u.id;
 
 -- View B: Produk Kritis & Perlu Restok
 CREATE OR REPLACE VIEW view_produk_stok_kritis AS
@@ -361,7 +372,8 @@ SELECT
 FROM inventories i
 JOIN products p ON i.product_id = p.id
 JOIN business_units u ON i.unit_id = u.id
-WHERE i.qty <= i.min_stock;
+WHERE i.qty <= i.min_stock
+  AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa';
 
 
 -- ----------------------------------------------------------------------------
@@ -536,11 +548,16 @@ DECLARE
     v_unit_durasi VARCHAR(20);
     v_catatan TEXT;
 BEGIN
-    -- 1. Validasi Keberadaan Unit
-    SELECT has_pos INTO v_unit_ada FROM business_units WHERE id = p_unit_id;
+    -- 1. Validasi Keberadaan Unit & Status POS Aktif
+    SELECT has_pos INTO v_unit_ada FROM business_units WHERE id = p_unit_id AND status = true;
     IF v_unit_ada IS NULL THEN
         p_status_out := 'error';
-        p_pesan_out := 'Unit usaha tidak ditemukan!';
+        p_pesan_out := 'Unit usaha tidak ditemukan atau sedang non-aktif!';
+        RETURN;
+    END IF;
+    IF NOT v_unit_ada THEN
+        p_status_out := 'error';
+        p_pesan_out := 'Fitur Kasir POS sedang dinonaktifkan pada unit usaha ini.';
         RETURN;
     END IF;
 
@@ -646,11 +663,12 @@ BEGIN
                 CASE 
                     WHEN LOWER(v_unit_durasi) = 'hari' THEN now() + (v_durasi || ' days')::INTERVAL
                     WHEN LOWER(v_unit_durasi) = 'minggu' THEN now() + (v_durasi || ' weeks')::INTERVAL
+                    WHEN LOWER(v_unit_durasi) = 'bulan' THEN now() + (v_durasi || ' months')::INTERVAL
                     WHEN LOWER(v_unit_durasi) = 'menit' THEN now() + (v_durasi || ' minutes')::INTERVAL
                     ELSE now() + (v_durasi || ' hours')::INTERVAL
                 END,
                 v_durasi,
-                COALESCE(v_unit_durasi, 'jam'),
+                COALESCE(v_unit_durasi, 'hari'),
                 v_qty,
                 'active',
                 v_catatan,
@@ -668,9 +686,15 @@ BEGIN
                 'service',
                 NULLIF(BTRIM(COALESCE(p_customer_name, '')), ''),
                 now(),
-                now() + (v_durasi || ' hours')::INTERVAL,
+                CASE 
+                    WHEN LOWER(v_unit_durasi) = 'hari' THEN now() + (v_durasi || ' days')::INTERVAL
+                    WHEN LOWER(v_unit_durasi) = 'minggu' THEN now() + (v_durasi || ' weeks')::INTERVAL
+                    WHEN LOWER(v_unit_durasi) = 'bulan' THEN now() + (v_durasi || ' months')::INTERVAL
+                    WHEN LOWER(v_unit_durasi) = 'menit' THEN now() + (v_durasi || ' minutes')::INTERVAL
+                    ELSE now() + (v_durasi || ' hours')::INTERVAL
+                END,
                 v_durasi,
-                COALESCE(v_unit_durasi, 'jam'),
+                COALESCE(v_unit_durasi, 'hari'),
                 v_qty,
                 'in_progress',
                 v_catatan,
@@ -889,6 +913,7 @@ CREATE TABLE IF NOT EXISTS qris_payments (
     gobiz_tx_id VARCHAR(120) UNIQUE,
     trx_id INT REFERENCES transactions(id) ON DELETE SET NULL,
     confirmed_by VARCHAR(30),
+    stock_reserved BOOLEAN NOT NULL DEFAULT false,
     expires_at TIMESTAMP NOT NULL,
     paid_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT now()

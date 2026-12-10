@@ -17,7 +17,7 @@ use std::time::Instant;
 use crate::auth::{ensure_roles, ensure_unit_access};
 use crate::gobiz::{self, GoBizError};
 use crate::models::{Claims, JenisTransaksi, TransaksiModel};
-use crate::pos::prepare_checkout_items;
+use crate::pos::{ensure_pos_ready_for_checkout, prepare_checkout_items};
 use crate::qris_emv;
 use crate::schemas::{ApiResponse, CheckoutItemRequest};
 use crate::state::AppState;
@@ -249,11 +249,12 @@ pub async fn get_unit_qris_config(
             .into_response(),
         Err(e) => {
             state.metrics.inc_db_error();
+            tracing::error!("Gagal membaca konfigurasi QRIS unit #{}: {}", unit_id, e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<UnitQrisConfigResponse> {
                     status: "error".to_string(),
-                    message: format!("Gagal membaca konfigurasi QRIS: {}", e),
+                    message: "Gagal membaca konfigurasi QRIS.".to_string(),
                     data: None,
                 }),
             )
@@ -394,11 +395,12 @@ pub async fn update_unit_qris_config(
 
     if let Err(e) = upsert_res {
         state.metrics.inc_db_error();
+        tracing::error!("Gagal menyimpan konfigurasi QRIS unit #{}: {}", unit_id, e);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<UnitQrisConfigResponse> {
                 status: "error".to_string(),
-                message: format!("Gagal menyimpan konfigurasi QRIS: {}", e),
+                message: "Gagal menyimpan konfigurasi QRIS.".to_string(),
                 data: None,
             }),
         )
@@ -430,15 +432,18 @@ pub async fn update_unit_qris_config(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<UnitQrisConfigResponse> {
-                status: "error".to_string(),
-                message: format!("Konfigurasi tersimpan tetapi gagal memuat ulang: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::error!("Konfigurasi QRIS unit #{} gagal dimuat ulang: {}", unit_id, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<UnitQrisConfigResponse> {
+                    status: "error".to_string(),
+                    message: "Konfigurasi tersimpan tetapi gagal memuat ulang.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1289,6 +1294,131 @@ pub async fn disconnect_gobiz(
 
 // ==================== 2. ENDPOINT SESI PEMBAYARAN QRIS KASIR ====================
 
+fn extract_stock_requirements_from_snapshot(
+    snapshot_val: &serde_json::Value,
+) -> std::collections::BTreeMap<i64, i32> {
+    let mut map = std::collections::BTreeMap::new();
+    let Some(items) = snapshot_val.get("items").and_then(|v| v.as_array()) else {
+        return map;
+    };
+    for item in items {
+        let pid = item.get("product_id").and_then(|v| v.as_i64()).unwrap_or(0);
+        if pid <= 0 {
+            continue;
+        }
+        let tipe = item
+            .get("tipe")
+            .and_then(|v| v.as_str())
+            .unwrap_or("barang")
+            .to_lowercase();
+        if !matches!(tipe.as_str(), "barang" | "rental") {
+            continue;
+        }
+        let qty = item.get("qty").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        if qty > 0 {
+            let entry = map.entry(pid).or_insert(0);
+            *entry = entry.saturating_add(qty);
+        }
+    }
+    map
+}
+
+/// Melepaskan reservasi stok QRIS secara atomik & idempoten di dalam transaksi DB.
+async fn release_qris_reservation_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    qris_id: i64,
+    unit_id: i32,
+    snapshot_val: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let cleared = sqlx::query(
+        "UPDATE qris_payments
+         SET stock_reserved = false
+         WHERE id = $1 AND stock_reserved = true",
+    )
+    .bind(qris_id)
+    .execute(&mut **tx)
+    .await?;
+
+    if cleared.rows_affected() != 1 {
+        return Ok(());
+    }
+
+    let reqs = extract_stock_requirements_from_snapshot(snapshot_val);
+    for (product_id, qty) in reqs {
+        sqlx::query(
+            "UPDATE inventories
+             SET reserved_qty = GREATEST(reserved_qty - $1, 0)
+             WHERE unit_id = $2 AND product_id = $3",
+        )
+        .bind(qty)
+        .bind(unit_id)
+        .bind(product_id as i32)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Menandai sesi QRIS pending yang kedaluwarsa menjadi `expired` sekaligus melepaskan reservasi stoknya.
+async fn expire_stale_qris_payments(
+    state: &AppState,
+    unit_id_filter: Option<i32>,
+    payment_code_filter: Option<&str>,
+) {
+    let Ok(mut tx) = state.db.begin().await else {
+        return;
+    };
+
+    let rows: Vec<(i64, i32, serde_json::Value, bool)> = match (unit_id_filter, payment_code_filter)
+    {
+        (_, Some(code)) => sqlx::query_as(
+            "SELECT id, unit_id, cart_snapshot, stock_reserved
+             FROM qris_payments
+             WHERE payment_code = $1 AND status = 'pending' AND expires_at <= now()
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(code)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap_or_default(),
+        (Some(uid), None) => sqlx::query_as(
+            "SELECT id, unit_id, cart_snapshot, stock_reserved
+             FROM qris_payments
+             WHERE unit_id = $1 AND status = 'pending' AND expires_at <= now()
+             ORDER BY id ASC
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(uid)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap_or_default(),
+        (None, None) => sqlx::query_as(
+            "SELECT id, unit_id, cart_snapshot, stock_reserved
+             FROM qris_payments
+             WHERE status = 'pending' AND expires_at <= now()
+             ORDER BY id ASC
+             FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap_or_default(),
+    };
+
+    for (qris_id, unit_id, snapshot_val, stock_reserved) in rows {
+        if sqlx::query("UPDATE qris_payments SET status = 'expired' WHERE id = $1 AND status = 'pending'")
+            .bind(qris_id)
+            .execute(&mut *tx)
+            .await
+            .is_ok()
+            && stock_reserved
+        {
+            let _ = release_qris_reservation_in_tx(&mut tx, qris_id, unit_id, &snapshot_val).await;
+        }
+    }
+
+    let _ = tx.commit().await;
+}
+
 async fn build_qris_payment_response(
     state: &AppState,
     payment_code: &str,
@@ -1408,12 +1538,12 @@ pub async fn create_qris_payment(
     if let Err(err) = ensure_unit_access(&state, &claims, payload.unit_id).await {
         return err;
     }
-    if !unit_belongs_to_owner(&state, payload.unit_id, claims.owner_id).await {
+    if let Err((status, msg)) = ensure_pos_ready_for_checkout(&state, &claims, payload.unit_id).await {
         return (
-            StatusCode::FORBIDDEN,
+            status,
             Json(ApiResponse::<QrisPaymentResponse> {
                 status: "error".to_string(),
-                message: "Unit usaha tidak valid atau bukan milik bisnis Anda.".to_string(),
+                message: msg,
                 data: None,
             }),
         )
@@ -1447,11 +1577,15 @@ pub async fn create_qris_payment(
         }
     };
 
-    // 2. Validasi keranjang, harga resmi dari DB, diskon, dan kecukupan stok (tanpa memotong stok dulu)
+    // 2. Lepas reservasi sesi QRIS yang sudah kedaluwarsa terlebih dahulu agar stok bebas akurat
+    expire_stale_qris_payments(&state, Some(payload.unit_id as i32), None).await;
+
+    // 3. Validasi keranjang, harga resmi dari DB, diskon, dan kecukupan stok
     let prepared = match prepare_checkout_items(
         &state,
         claims.owner_id,
         payload.unit_id,
+        &claims.role,
         &payload.items,
         payload.diskon_nominal,
         true,
@@ -1471,16 +1605,6 @@ pub async fn create_qris_payment(
                 .into_response();
         }
     };
-
-    // 3. Tandai sesi pending yang sudah lewat batas waktu menjadi 'expired'
-    let _ = sqlx::query(
-        "UPDATE qris_payments
-         SET status = 'expired'
-         WHERE unit_id = $1 AND status = 'pending' AND expires_at <= now()",
-    )
-    .bind(payload.unit_id as i32)
-    .execute(&state.db)
-    .await;
 
     let base_amount = prepared.total_cek;
     let base_rupiah = base_amount.round_dp(0).to_i64().unwrap_or(0);
@@ -1607,12 +1731,82 @@ pub async fn create_qris_payment(
         };
 
         let payment_code = generate_payment_code();
+        let mut tx = match state.db.begin().await {
+            Ok(tx) => tx,
+            Err(e) => {
+                state.metrics.inc_db_error();
+                tracing::error!("Gagal memulai transaksi QRIS unit #{}: {}", payload.unit_id, e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::<QrisPaymentResponse> {
+                        status: "error".to_string(),
+                        message: "Gagal membuat sesi pembayaran QRIS.".to_string(),
+                        data: None,
+                    }),
+                )
+                    .into_response();
+            }
+        };
+
+        // Reservasi stok sementara dalam urutan product_id ascending (anti deadlock & anti post-payment stockout)
+        let has_stock_hold = !prepared.stock_requirements.is_empty();
+        for (&prod_id, &req_qty) in &prepared.stock_requirements {
+            let hold_res = sqlx::query(
+                "UPDATE inventories
+                 SET reserved_qty = reserved_qty + $1
+                 WHERE unit_id = $2 AND product_id = $3 AND (qty - reserved_qty) >= $1",
+            )
+            .bind(req_qty)
+            .bind(payload.unit_id as i32)
+            .bind(prod_id as i32)
+            .execute(&mut *tx)
+            .await;
+
+            match hold_res {
+                Ok(r) if r.rows_affected() == 1 => {}
+                Ok(_) => {
+                    let _ = tx.rollback().await;
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(ApiResponse::<QrisPaymentResponse> {
+                            status: "error".to_string(),
+                            message: format!(
+                                "Gagal: Stok bebas untuk produk ID #{} tidak mencukupi untuk tagihan QRIS.",
+                                prod_id
+                            ),
+                            data: None,
+                        }),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    state.metrics.inc_db_error();
+                    tracing::error!(
+                        "Gagal mereservasi stok produk #{} untuk QRIS unit #{}: {}",
+                        prod_id,
+                        payload.unit_id,
+                        e
+                    );
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse::<QrisPaymentResponse> {
+                            status: "error".to_string(),
+                            message: "Gagal mereservasi stok untuk sesi pembayaran QRIS.".to_string(),
+                            data: None,
+                        }),
+                    )
+                        .into_response();
+                }
+            }
+        }
+
         let insert_res = sqlx::query(
             "INSERT INTO qris_payments
                 (payment_code, owner_id, unit_id, kasir_id, base_amount, unique_code, total_amount,
-                 qris_payload, cart_snapshot, status, gobiz_merchant_id, expires_at, created_at)
+                 qris_payload, cart_snapshot, status, gobiz_merchant_id, stock_reserved, expires_at, created_at)
              VALUES
-                ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $11, now() + make_interval(secs => $10), now())",
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $11, $12, now() + make_interval(secs => $10), now())",
         )
         .bind(&payment_code)
         .bind(claims.owner_id as i32)
@@ -1625,12 +1819,29 @@ pub async fn create_qris_payment(
         .bind(&snapshot_json)
         .bind(expiry_secs as f64)
         .bind(merchant_id_opt.as_deref())
-        .execute(&state.db)
+        .bind(has_stock_hold)
+        .execute(&mut *tx)
         .await;
 
         match insert_res {
-            Ok(_) => break payment_code,
+            Ok(_) => {
+                if let Err(e) = tx.commit().await {
+                    state.metrics.inc_db_error();
+                    tracing::error!("Gagal commit sesi QRIS unit #{}: {}", payload.unit_id, e);
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse::<QrisPaymentResponse> {
+                            status: "error".to_string(),
+                            message: "Gagal menyimpan sesi pembayaran QRIS.".to_string(),
+                            data: None,
+                        }),
+                    )
+                        .into_response();
+                }
+                break payment_code;
+            }
             Err(sqlx::Error::Database(ref db_err)) if db_err.code().as_deref() == Some("23505") => {
+                let _ = tx.rollback().await;
                 if use_unique_code && attempt < 4 {
                     continue;
                 }
@@ -1654,6 +1865,7 @@ pub async fn create_qris_payment(
                     .into_response();
             }
             Err(e) => {
+                let _ = tx.rollback().await;
                 state.metrics.inc_db_error();
                 tracing::error!("Gagal membuat sesi pembayaran QRIS unit #{}: {}", payload.unit_id, e);
                 return (
@@ -1746,15 +1958,8 @@ pub async fn get_qris_payment_status(
         return err;
     }
 
-    // Auto-expire jika waktu pembayaran sudah habis
-    let _ = sqlx::query(
-        "UPDATE qris_payments
-         SET status = 'expired'
-         WHERE payment_code = $1 AND status = 'pending' AND expires_at <= now()",
-    )
-    .bind(&payment_code)
-    .execute(&state.db)
-    .await;
+    // Auto-expire jika waktu pembayaran sudah habis (sekaligus melepas reservasi stok)
+    expire_stale_qris_payments(&state, None, Some(&payment_code)).await;
 
     match build_qris_payment_response(&state, &payment_code).await {
         Ok(Some(resp)) => (
@@ -1775,15 +1980,19 @@ pub async fn get_qris_payment_status(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiResponse::<QrisPaymentResponse> {
-                status: "error".to_string(),
-                message: format!("Gagal memeriksa status QRIS: {}", e),
-                data: None,
-            }),
-        )
-            .into_response(),
+        Err(e) => {
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal memeriksa status QRIS {}: {}", payment_code, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<QrisPaymentResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal memeriksa status pembayaran QRIS.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1799,60 +2008,12 @@ pub async fn cancel_qris_payment(
         return err;
     }
 
-    // Tandai expired dulu bila sudah melewati batas waktu agar tidak ter-cancel palsu
-    let _ = sqlx::query(
-        "UPDATE qris_payments
-         SET status = 'expired'
-         WHERE payment_code = $1 AND status = 'pending' AND expires_at <= now()",
-    )
-    .bind(&payment_code)
-    .execute(&state.db)
-    .await;
-
-    let updated = sqlx::query(
-        "UPDATE qris_payments
-         SET status = 'cancelled'
-         WHERE payment_code = $1 AND status = 'pending' AND expires_at > now()",
-    )
-    .bind(&payment_code)
-    .execute(&state.db)
-    .await;
-
-    match updated {
-        Ok(res) if res.rows_affected() > 0 => {
-            let resp = build_qris_payment_response(&state, &payment_code)
-                .await
-                .ok()
-                .flatten();
-            (
-                StatusCode::OK,
-                Json(ApiResponse {
-                    status: "success".to_string(),
-                    message: "Tagihan QRIS berhasil dibatalkan.".to_string(),
-                    data: resp,
-                }),
-            )
-                .into_response()
-        }
-        Ok(_) => {
-            let current = build_qris_payment_response(&state, &payment_code)
-                .await
-                .ok()
-                .flatten();
-            (
-                StatusCode::CONFLICT,
-                Json(ApiResponse {
-                    status: "error".to_string(),
-                    message: "Tagihan QRIS tidak dapat dibatalkan karena sudah selesai, kedaluwarsa, atau tidak lagi menunggu pembayaran.".to_string(),
-                    data: current,
-                }),
-            )
-                .into_response()
-        }
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
         Err(e) => {
             state.metrics.inc_db_error();
-            tracing::error!("Gagal membatalkan QRIS {}: {}", payment_code, e);
-            (
+            tracing::error!("Gagal memulai transaksi batal QRIS {}: {}", payment_code, e);
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<QrisPaymentResponse> {
                     status: "error".to_string(),
@@ -1860,9 +2021,154 @@ pub async fn cancel_qris_payment(
                     data: None,
                 }),
             )
-                .into_response()
+                .into_response();
+        }
+    };
+
+    let row: Option<(i64, i32, serde_json::Value, String, bool, bool)> = match sqlx::query_as(
+        "SELECT id, unit_id, cart_snapshot, status, stock_reserved, (expires_at <= now()) AS is_expired
+         FROM qris_payments
+         WHERE payment_code = $1
+         FOR UPDATE",
+    )
+    .bind(&payment_code)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal mengunci QRIS {} saat pembatalan: {}", payment_code, e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<QrisPaymentResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal membatalkan tagihan QRIS.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let Some((qris_id, unit_id, snapshot_val, status, stock_reserved, is_expired)) = row else {
+        let _ = tx.rollback().await;
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<QrisPaymentResponse> {
+                status: "error".to_string(),
+                message: "Sesi pembayaran QRIS tidak ditemukan.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    };
+
+    if status == "pending" && is_expired {
+        let _ = sqlx::query("UPDATE qris_payments SET status = 'expired' WHERE id = $1")
+            .bind(qris_id)
+            .execute(&mut *tx)
+            .await;
+        if stock_reserved {
+            let _ = release_qris_reservation_in_tx(&mut tx, qris_id, unit_id, &snapshot_val).await;
+        }
+        let _ = tx.commit().await;
+        let current = build_qris_payment_response(&state, &payment_code)
+            .await
+            .ok()
+            .flatten();
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse {
+                status: "error".to_string(),
+                message: "Tagihan QRIS tidak dapat dibatalkan karena sudah kedaluwarsa.".to_string(),
+                data: current,
+            }),
+        )
+            .into_response();
+    }
+
+    if status != "pending" {
+        let _ = tx.commit().await;
+        let current = build_qris_payment_response(&state, &payment_code)
+            .await
+            .ok()
+            .flatten();
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiResponse {
+                status: "error".to_string(),
+                message: "Tagihan QRIS tidak dapat dibatalkan karena sudah selesai, kedaluwarsa, atau tidak lagi menunggu pembayaran.".to_string(),
+                data: current,
+            }),
+        )
+            .into_response();
+    }
+
+    if let Err(e) = sqlx::query("UPDATE qris_payments SET status = 'cancelled' WHERE id = $1")
+        .bind(qris_id)
+        .execute(&mut *tx)
+        .await
+    {
+        let _ = tx.rollback().await;
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal membatalkan QRIS {}: {}", payment_code, e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<QrisPaymentResponse> {
+                status: "error".to_string(),
+                message: "Gagal membatalkan tagihan QRIS.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    if stock_reserved {
+        if let Err(e) = release_qris_reservation_in_tx(&mut tx, qris_id, unit_id, &snapshot_val).await {
+            let _ = tx.rollback().await;
+            state.metrics.inc_db_error();
+            tracing::error!("Gagal melepas reservasi stok QRIS {}: {}", payment_code, e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<QrisPaymentResponse> {
+                    status: "error".to_string(),
+                    message: "Gagal membatalkan tagihan QRIS.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
         }
     }
+
+    if let Err(e) = tx.commit().await {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit pembatalan QRIS {}: {}", payment_code, e);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<QrisPaymentResponse> {
+                status: "error".to_string(),
+                message: "Gagal membatalkan tagihan QRIS.".to_string(),
+                data: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let resp = build_qris_payment_response(&state, &payment_code)
+        .await
+        .ok()
+        .flatten();
+    (
+        StatusCode::OK,
+        Json(ApiResponse {
+            status: "success".to_string(),
+            message: "Tagihan QRIS berhasil dibatalkan.".to_string(),
+            data: resp,
+        }),
+    )
+        .into_response()
 }
 
 pub async fn confirm_qris_manual(
@@ -1963,9 +2269,11 @@ pub(crate) async fn finalize_qris_payment(
     manual_actor: Option<(&str, &str)>,
 ) -> Result<QrisPaymentResponse, (StatusCode, String)> {
     let mut tx = state.db.begin().await.map_err(|e| {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal memulai transaksi finalisasi QRIS {}: {}", payment_code, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Gagal memulai transaksi database: {}", e),
+            "Gagal memulai transaksi pembayaran QRIS.".to_string(),
         )
     })?;
 
@@ -1982,9 +2290,10 @@ pub(crate) async fn finalize_qris_payment(
         String,
         Option<i32>,
         bool,
+        bool,
     )> = sqlx::query_as(
         "SELECT id, owner_id, unit_id, kasir_id, base_amount, unique_code, total_amount,
-                cart_snapshot, status, trx_id, (expires_at <= now()) AS is_expired
+                cart_snapshot, status, trx_id, (expires_at <= now()) AS is_expired, stock_reserved
          FROM qris_payments
          WHERE payment_code = $1
          FOR UPDATE",
@@ -1993,9 +2302,11 @@ pub(crate) async fn finalize_qris_payment(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal mengunci sesi QRIS {}: {}", payment_code, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Gagal mengunci sesi QRIS: {}", e),
+            "Gagal memproses sesi pembayaran QRIS.".to_string(),
         )
     })?;
 
@@ -2011,6 +2322,7 @@ pub(crate) async fn finalize_qris_payment(
         status,
         _existing_trx_id,
         is_expired,
+        stock_reserved,
     )) = row
     else {
         return Err((
@@ -2049,6 +2361,9 @@ pub(crate) async fn finalize_qris_payment(
             .bind(qris_id)
             .execute(&mut *tx)
             .await;
+        if stock_reserved {
+            let _ = release_qris_reservation_in_tx(&mut tx, qris_id, unit_id, &snapshot_val).await;
+        }
         let _ = tx.commit().await;
         return Err((
             StatusCode::CONFLICT,
@@ -2075,12 +2390,32 @@ pub(crate) async fn finalize_qris_payment(
         }
     }
 
-    let snapshot: CartSnapshot = serde_json::from_value(snapshot_val).map_err(|e| {
+    let snapshot: CartSnapshot = serde_json::from_value(snapshot_val.clone()).map_err(|e| {
+        tracing::error!("Snapshot keranjang QRIS {} tidak valid: {}", payment_code, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Snapshot keranjang QRIS tidak valid: {}", e),
+            "Snapshot keranjang QRIS tidak valid.".to_string(),
         )
     })?;
+
+    // Lepaskan reservasi stok QRIS di dalam transaksi atomik yang sama tepat sebelum sp_proses_checkout_kasir
+    // sehingga stok yang di-hold langsung dikonsumsi oleh transaksi ini tanpa celah race condition.
+    if stock_reserved {
+        release_qris_reservation_in_tx(&mut tx, qris_id, unit_id, &snapshot_val)
+            .await
+            .map_err(|e| {
+                state.metrics.inc_db_error();
+                tracing::error!(
+                    "Gagal melepas reservasi stok saat finalisasi QRIS {}: {}",
+                    payment_code,
+                    e
+                );
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Gagal memproses reservasi stok QRIS.".to_string(),
+                )
+            })?;
+    }
 
     let diskon_dec = snapshot
         .diskon_nominal
@@ -2199,9 +2534,11 @@ pub(crate) async fn finalize_qris_payment(
     .execute(&mut *tx)
     .await
     .map_err(|e| {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal memperbarui status pembayaran QRIS {}: {}", payment_code, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Gagal memperbarui status pembayaran QRIS: {}", e),
+            "Gagal memperbarui status pembayaran QRIS.".to_string(),
         )
     })?;
 
@@ -2226,9 +2563,11 @@ pub(crate) async fn finalize_qris_payment(
     }
 
     tx.commit().await.map_err(|e| {
+        state.metrics.inc_db_error();
+        tracing::error!("Gagal commit transaksi pembayaran QRIS {}: {}", payment_code, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Gagal commit transaksi pembayaran QRIS: {}", e),
+            "Gagal menyimpan transaksi pembayaran QRIS.".to_string(),
         )
     })?;
 
@@ -2275,14 +2614,8 @@ pub fn spawn_qris_watcher(state: Arc<AppState>) {
         tracing::info!("QRIS GoBiz background watcher siap (idle sampai ada tagihan pending).");
 
         loop {
-            // 1. Auto-expire seluruh sesi yang sudah lewat batas waktu
-            let _ = sqlx::query(
-                "UPDATE qris_payments
-                 SET status = 'expired'
-                 WHERE status = 'pending' AND expires_at <= now()",
-            )
-            .execute(&state.db)
-            .await;
+            // 1. Auto-expire seluruh sesi yang sudah lewat batas waktu sekaligus melepas reservasi stok
+            expire_stale_qris_payments(&state, None, None).await;
 
             // 2. Ambil semua sesi pending yang unit-nya sudah terhubung ke GoBiz (terisolasi per owner_id)
             let rows: Vec<(

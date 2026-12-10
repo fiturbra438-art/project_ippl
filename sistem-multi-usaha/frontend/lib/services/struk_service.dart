@@ -57,8 +57,13 @@ class StrukService {
     buf.writeln('------------------------------');
     for (final item in items) {
       buf.writeln(item.customNama);
-      final detailQty = item.tipe == ItemType.rental
-          ? '${item.kuantitas}x (${item.durasiSewa} ${item.unitDurasi} @ ${_currency.format(item.customHarga)})'
+      final showDuration = item.tipe == ItemType.rental ||
+          (item.tipe == ItemType.jasa &&
+              (item.durasiSewa > 1 ||
+                  const ['jam', 'hari', 'minggu', 'bulan', 'sesi']
+                      .contains(item.unitDurasi.toLowerCase())));
+      final detailQty = showDuration
+          ? '${item.kuantitas}x × ${item.durasiSewa} ${item.unitDurasi} @ ${_currency.format(item.customHarga)}'
           : '${item.kuantitas}x @ ${_currency.format(item.customHarga)}';
       buf.writeln('  $detailQty = ${_currency.format(item.subtotal)}');
       if (item.diskonNominal > 0) {

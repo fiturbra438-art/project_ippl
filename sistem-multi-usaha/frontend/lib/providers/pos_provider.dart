@@ -31,9 +31,11 @@ class CartItem {
   })  : customNama = nama ?? produk?.nama ?? 'Item Khusus',
         customHarga = harga ?? produk?.hargaJual ?? 0.0;
 
+  bool get supportsDuration => tipe == ItemType.rental || tipe == ItemType.jasa;
+
   double get hargaEfektif {
-    if (tipe == ItemType.rental) {
-      return (customHarga * (durasiSewa > 0 ? durasiSewa : 1));
+    if (supportsDuration) {
+      return customHarga * (durasiSewa > 0 ? durasiSewa : 1);
     }
     return customHarga;
   }
@@ -301,7 +303,7 @@ class PosProvider extends ChangeNotifier {
       for (final item in customItems) {
         detailCatatan.write(
           '[${item.tipe.name.toUpperCase()}] ${item.customNama} '
-          '(${item.tipe == ItemType.rental ? '${item.durasiSewa} ${item.unitDurasi}, ' : ''}'
+          '(${item.supportsDuration ? '${item.durasiSewa} ${item.unitDurasi}, ' : ''}'
           'Rp ${item.hargaEfektif.toInt()} x ${item.kuantitas}'
           '${item.catatan.isNotEmpty ? ', ket: ${item.catatan}' : ''}); ',
         );
@@ -606,6 +608,22 @@ class PosProvider extends ChangeNotifier {
     }
   }
 
+  void ubahDurasiById(String cartId, int delta) {
+    final idx = _keranjang.indexWhere((item) => item.id == cartId);
+    if (idx != -1 && _keranjang[idx].supportsDuration) {
+      _keranjang[idx].durasiSewa = (_keranjang[idx].durasiSewa + delta).clamp(1, 3650);
+      notifyListeners();
+    }
+  }
+
+  void setUnitDurasiById(String cartId, String unitDurasi) {
+    final idx = _keranjang.indexWhere((item) => item.id == cartId);
+    if (idx != -1 && _keranjang[idx].supportsDuration) {
+      _keranjang[idx].unitDurasi = unitDurasi;
+      notifyListeners();
+    }
+  }
+
   void ubahKuantitas(int produkId, int delta) {
     final idx = _keranjang.indexWhere((item) => item.produk?.id == produkId);
     if (idx != -1) {
@@ -618,7 +636,7 @@ class PosProvider extends ChangeNotifier {
   }
 
   void setDiskon(double persen) {
-    _diskonPersen = persen;
+    _diskonPersen = persen.isFinite ? persen.clamp(0.0, 100.0) : 0.0;
     notifyListeners();
   }
 

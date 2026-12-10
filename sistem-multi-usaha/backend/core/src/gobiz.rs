@@ -139,6 +139,58 @@ fn extract_gobiz_error(val: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn escape_curl_cfg_value(s: &str) -> Result<String, GoBizError> {
+    if s.chars().any(|c| c.is_control()) {
+        return Err(GoBizError::InvalidInput(
+            "Input mengandung karakter kontrol yang tidak diizinkan.".to_string(),
+        ));
+    }
+    Ok(s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn build_curl_config(
+    url: &str,
+    headers: &[(&str, String)],
+    body_str: &str,
+) -> Result<String, GoBizError> {
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg_value(url)?));
+    for (k, v) in headers {
+        cfg.push_str(&format!(
+            "header = \"{}: {}\"\n",
+            escape_curl_cfg_value(k)?,
+            escape_curl_cfg_value(v)?
+        ));
+    }
+    cfg.push_str(&format!(
+        "data-raw = \"{}\"\n",
+        escape_curl_cfg_value(body_str)?
+    ));
+    Ok(cfg)
+}
+
+fn parse_curl_output(raw: &str) -> Result<(u16, Value), GoBizError> {
+    let Some((json_part, status_part)) = raw.rsplit_once('\n') else {
+        return Err(GoBizError::Upstream(
+            "Respons layanan GoBiz tidak lengkap atau tidak valid.".to_string(),
+        ));
+    };
+    let status_code = status_part
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|&code| (100..=599).contains(&code))
+        .ok_or_else(|| {
+            GoBizError::Upstream("Kode status HTTP dari layanan GoBiz tidak valid.".to_string())
+        })?;
+    let parsed: Value = serde_json::from_str(json_part.trim()).unwrap_or_else(|_| {
+        json!({
+            "raw_body": json_part.trim()
+        })
+    });
+    Ok((status_code, parsed))
+}
+
 /// Menjalankan POST JSON via `curl -4` secara non-blocking.
 /// Header & body sensitif dikirim melalui stdin (`--config -`) agar tidak terlihat di `/proc/<pid>/cmdline`.
 async fn curl_post_json(
@@ -152,22 +204,7 @@ async fn curl_post_json(
     let body_str = serde_json::to_string(body)
         .map_err(|e| GoBizError::Upstream(format!("Gagal serialisasi JSON: {}", e)))?;
 
-    let escape_curl_cfg = |s: &str| {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace(['\r', '\n'], " ")
-    };
-
-    let mut cfg = String::new();
-    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg(url)));
-    for (k, v) in headers {
-        cfg.push_str(&format!(
-            "header = \"{}: {}\"\n",
-            escape_curl_cfg(k),
-            escape_curl_cfg(v)
-        ));
-    }
-    cfg.push_str(&format!("data-raw = \"{}\"\n", escape_curl_cfg(&body_str)));
+    let cfg = build_curl_config(url, headers, &body_str)?;
 
     let mut child = Command::new("curl")
         .arg("-4")
@@ -208,15 +245,7 @@ async fn curl_post_json(
     }
 
     let raw = String::from_utf8_lossy(&output.stdout);
-    let (json_part, status_part) = raw.rsplit_once('\n').unwrap_or((raw.as_ref(), "200"));
-    let status_code = status_part.trim().parse::<u16>().unwrap_or(500);
-    let parsed: Value = serde_json::from_str(json_part.trim()).unwrap_or_else(|_| {
-        json!({
-            "raw_body": json_part.trim()
-        })
-    });
-
-    Ok((status_code, parsed))
+    parse_curl_output(&raw)
 }
 
 /// Step 1 login OTP: mengirim kode OTP SMS ke nomor HP GoBiz merchant.
@@ -949,5 +978,28 @@ mod tests {
         assert_eq!(parsed_j[0].tx_id, "ORD-002");
         assert_eq!(parsed_j[0].amount_rupiah, Decimal::new(1854200, 2));
         assert_eq!(parsed_j[0].status, "CAPTURE");
+    }
+
+    #[test]
+    fn curl_config_blocks_control_chars_and_parser_rejects_corrupt_stdout() {
+        let headers = vec![("Accept", "application/json".to_string())];
+        assert!(build_curl_config("https://api.gobiz.co.id/x", &headers, "{\"a\":1}").is_ok());
+        assert!(build_curl_config("https://api.gobiz.co.id/x\nurl=evil", &headers, "{}").is_err());
+        assert!(build_curl_config(
+            "https://api.gobiz.co.id/x",
+            &[("X-Test", "val\0inject".to_string())],
+            "{}"
+        )
+        .is_err());
+
+        // Output kosong atau tanpa newline wajib error (tidak boleh fallback HTTP 200)
+        assert!(parse_curl_output("").is_err());
+        assert!(parse_curl_output("{\"ok\":true}").is_err());
+        assert!(parse_curl_output("{\"ok\":true}\nnot_a_code").is_err());
+        assert!(parse_curl_output("{\"ok\":true}\n000").is_err());
+
+        let (code, body) = parse_curl_output("{\"access_token\":\"tok\"}\n200").unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(body["access_token"], "tok");
     }
 }

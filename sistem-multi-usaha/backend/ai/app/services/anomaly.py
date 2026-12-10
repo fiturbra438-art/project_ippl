@@ -77,7 +77,9 @@ def detect_anomalies(db: Session, owner_id: int) -> list[dict]:
                    v.harga_beli::float AS harga_beli
             FROM view_produk_stok_kritis v
             JOIN business_units b ON b.id = v.unit_id
+            JOIN products p ON p.id = v.product_id
             WHERE b.owner_id = :owner_id
+              AND LOWER(COALESCE(p.kategori, 'barang')) <> 'jasa'
             """
         ),
         {"owner_id": owner_id},

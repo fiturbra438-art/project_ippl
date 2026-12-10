@@ -67,8 +67,8 @@ Future<String?> pickCsvText() {
     }
     final reader = _fileReaderCtor.callAsConstructor<JSObject>();
     reader['onloadend'] = ((JSAny? _) {
-      final res = reader['result'];
-      finish(res is JSString ? res.toDart : null);
+      final res = reader['result'] as JSString?;
+      finish(res?.toDart);
     }).toJS;
     reader['onerror'] = ((JSAny? _) {
       finish(null, error: 'Gagal membaca file CSV.');

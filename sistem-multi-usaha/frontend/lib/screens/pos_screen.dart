@@ -28,6 +28,15 @@ class PosScreen extends StatefulWidget {
 class _PosScreenState extends State<PosScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   final currency = NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
+  static const List<String> _durationUnitOptions = ['hari', 'jam', 'minggu', 'bulan', 'sesi'];
+
+  String _resolveDurationUnit(String rawSatuan, {String fallback = 'hari'}) {
+    final normalized = rawSatuan.trim().toLowerCase();
+    if (_durationUnitOptions.contains(normalized)) {
+      return normalized;
+    }
+    return fallback;
+  }
 
   @override
   void initState() {
@@ -672,12 +681,13 @@ class _PosScreenState extends State<PosScreen> {
               context.read<PosProvider>().tambahKeKeranjang(
                     item,
                     tipe: ItemType.jasa,
+                    unitDurasi: _resolveDurationUnit(item.satuan, fallback: 'hari'),
                   );
             } else if (isRental) {
               context.read<PosProvider>().tambahKeKeranjang(
                     item,
                     tipe: ItemType.rental,
-                    unitDurasi: item.satuan.isNotEmpty ? item.satuan : 'jam',
+                    unitDurasi: _resolveDurationUnit(item.satuan, fallback: 'hari'),
                   );
             } else {
               context.read<PosProvider>().tambahKeKeranjang(
@@ -830,105 +840,215 @@ class _PosScreenState extends State<PosScreen> {
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Icon penanda tipe (Barang, Rental, Jasa)
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(
-                                  color: c.tipe == ItemType.rental
-                                      ? const Color(0xFFFEF3C7)
-                                      : c.tipe == ItemType.jasa
-                                          ? const Color(0xFFE0E7FF)
-                                          : AppTheme.lightBlueBg,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(
-                                  c.tipe == ItemType.rental
-                                      ? Icons.timer_outlined
-                                      : c.tipe == ItemType.jasa
-                                          ? Icons.build_circle_outlined
-                                          : Icons.shopping_bag_outlined,
-                                  size: 16,
-                                  color: c.tipe == ItemType.rental
-                                      ? const Color(0xFFD97706)
-                                      : c.tipe == ItemType.jasa
-                                          ? const Color(0xFF4338CA)
-                                          : AppTheme.primaryBlue,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
+                              Row(
+                                children: [
+                                  // Icon penanda tipe (Barang, Rental, Jasa)
+                                  Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: c.tipe == ItemType.rental
+                                          ? const Color(0xFFFEF3C7)
+                                          : c.tipe == ItemType.jasa
+                                              ? const Color(0xFFE0E7FF)
+                                              : AppTheme.lightBlueBg,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      c.tipe == ItemType.rental
+                                          ? Icons.timer_outlined
+                                          : c.tipe == ItemType.jasa
+                                              ? Icons.build_circle_outlined
+                                              : Icons.shopping_bag_outlined,
+                                      size: 16,
+                                      color: c.tipe == ItemType.rental
+                                          ? const Color(0xFFD97706)
+                                          : c.tipe == ItemType.jasa
+                                              ? const Color(0xFF4338CA)
+                                              : AppTheme.primaryBlue,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Flexible(
-                                          child: Text(
-                                            c.customNama,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                                          ),
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                c.customNama,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            const Icon(Icons.edit_note_rounded, size: 14, color: AppTheme.textMuted),
+                                          ],
                                         ),
-                                        const SizedBox(width: 4),
-                                        const Icon(Icons.edit_note_rounded, size: 14, color: AppTheme.textMuted),
+                                        Text(
+                                          c.supportsDuration
+                                              ? '${currency.format(c.customHarga)}/${c.unitDurasi} × ${c.kuantitas} ${c.tipe == ItemType.rental ? 'unit' : 'jasa'} × ${c.durasiSewa} ${c.unitDurasi}'
+                                              : currency.format(c.customHarga),
+                                          style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                                        ),
+                                        if (c.catatan.isNotEmpty)
+                                          Text(
+                                            'Ket: ${c.catatan}',
+                                            style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic),
+                                          ),
+                                        if (c.diskonNominal > 0)
+                                          Text(
+                                            'Diskon item: -${currency.format(c.diskonNominal)}',
+                                            style: const TextStyle(fontSize: 10, color: Color(0xFFDC2626), fontWeight: FontWeight.bold),
+                                          ),
                                       ],
                                     ),
-                                    Text(
-                                      c.tipe == ItemType.rental
-                                          ? '${currency.format(c.customHarga)} / ${c.unitDurasi} (x ${c.durasiSewa} ${c.unitDurasi})'
-                                          : currency.format(c.customHarga),
-                                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                  ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: c.tipe == ItemType.rental
+                                            ? 'Kurangi jumlah unit'
+                                            : c.tipe == ItemType.jasa
+                                                ? 'Kurangi jumlah jasa'
+                                                : 'Kurangi jumlah',
+                                        visualDensity: VisualDensity.compact,
+                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                        padding: EdgeInsets.zero,
+                                        icon: const Icon(Icons.remove_circle_outline, size: 18, color: AppTheme.textSecondary),
+                                        onPressed: () => pos.ubahKuantitasById(c.id, -1),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                                        child: Text('${c.kuantitas}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                      ),
+                                      IconButton(
+                                        tooltip: c.tipe == ItemType.rental
+                                            ? 'Tambah jumlah unit'
+                                            : c.tipe == ItemType.jasa
+                                                ? 'Tambah jumlah jasa'
+                                                : 'Tambah jumlah',
+                                        visualDensity: VisualDensity.compact,
+                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                        padding: EdgeInsets.zero,
+                                        icon: const Icon(Icons.add_circle_outline, size: 18, color: AppTheme.primaryBlue),
+                                        onPressed: () => pos.ubahKuantitasById(c.id, 1),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(width: 6),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 92),
+                                    child: Text(
+                                      currency.format(c.subtotal),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                                     ),
-                                    if (c.catatan.isNotEmpty)
-                                      Text(
-                                        'Ket: ${c.catatan}',
-                                        style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic),
-                                      ),
-                                    if (c.diskonNominal > 0)
-                                      Text(
-                                        'Diskon item: -${currency.format(c.diskonNominal)}',
-                                        style: const TextStyle(fontSize: 10, color: Color(0xFFDC2626), fontWeight: FontWeight.bold),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    padding: EdgeInsets.zero,
-                                    icon: const Icon(Icons.remove_circle_outline, size: 18, color: AppTheme.textSecondary),
-                                    onPressed: () => pos.ubahKuantitasById(c.id, -1),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                                    child: Text('${c.kuantitas}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    padding: EdgeInsets.zero,
-                                    icon: const Icon(Icons.add_circle_outline, size: 18, color: AppTheme.primaryBlue),
-                                    onPressed: () => pos.ubahKuantitasById(c.id, 1),
                                   ),
                                 ],
                               ),
-                              const SizedBox(width: 6),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 92),
-                                child: Text(
-                                  currency.format(c.subtotal),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.right,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                              if (c.supportsDuration) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: c.tipe == ItemType.rental
+                                        ? const Color(0xFFFFFBEB)
+                                        : const Color(0xFFEEF2FF),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: c.tipe == ItemType.rental
+                                          ? const Color(0xFFFDE68A)
+                                          : const Color(0xFFC7D2FE),
+                                    ),
+                                  ),
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    children: [
+                                      Text(
+                                        c.tipe == ItemType.rental ? 'Lama Sewa:' : 'Durasi Jasa:',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: c.tipe == ItemType.rental
+                                              ? const Color(0xFF92400E)
+                                              : const Color(0xFF3730A3),
+                                        ),
+                                      ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            tooltip: 'Kurangi durasi',
+                                            visualDensity: VisualDensity.compact,
+                                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                            padding: EdgeInsets.zero,
+                                            icon: const Icon(Icons.remove_circle_outline, size: 16, color: AppTheme.textSecondary),
+                                            onPressed: c.durasiSewa > 1
+                                                ? () => pos.ubahDurasiById(c.id, -1)
+                                                : null,
+                                          ),
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                                            child: Text(
+                                              '${c.durasiSewa}',
+                                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'Tambah durasi',
+                                            visualDensity: VisualDensity.compact,
+                                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                            padding: EdgeInsets.zero,
+                                            icon: Icon(
+                                              Icons.add_circle_outline,
+                                              size: 16,
+                                              color: c.tipe == ItemType.rental
+                                                  ? const Color(0xFFD97706)
+                                                  : const Color(0xFF4338CA),
+                                            ),
+                                            onPressed: () => pos.ubahDurasiById(c.id, 1),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          DropdownButtonHideUnderline(
+                                            child: DropdownButton<String>(
+                                              isDense: true,
+                                              value: _resolveDurationUnit(c.unitDurasi),
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppTheme.textPrimary,
+                                              ),
+                                              items: _durationUnitOptions
+                                                  .map((u) => DropdownMenuItem<String>(
+                                                        value: u,
+                                                        child: Text(u[0].toUpperCase() + u.substring(1)),
+                                                      ))
+                                                  .toList(),
+                                              onChanged: (val) {
+                                                if (val != null) {
+                                                  pos.setUnitDurasiById(c.id, val);
+                                                }
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                         ),
@@ -1241,8 +1361,11 @@ class _PosScreenState extends State<PosScreen> {
                                   '[${item.tipe.name.toUpperCase()}] ${item.customNama}',
                                   style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
                                 ),
-                                if (item.tipe == ItemType.rental)
-                                  Text('Durasi: ${item.durasiSewa} ${item.unitDurasi} @ ${currency.format(item.customHarga)}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted)),
+                                if (item.supportsDuration)
+                                  Text(
+                                    'Jml: ${item.kuantitas} | Durasi: ${item.durasiSewa} ${item.unitDurasi} @ ${currency.format(item.customHarga)}',
+                                    style: const TextStyle(fontSize: 10, color: AppTheme.textMuted),
+                                  ),
                                 if (item.catatan.isNotEmpty)
                                   Text('Catatan: ${item.catatan}', style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
                                 if (item.diskonNominal > 0)
@@ -1897,9 +2020,9 @@ class _PosScreenState extends State<PosScreen> {
     List<String> satuanOptionsFor(ItemType tipe) {
       switch (tipe) {
         case ItemType.jasa:
-          return const ['layanan', 'sesi', 'paket', 'kg', 'jam'];
+          return const ['hari', 'jam', 'minggu', 'bulan', 'sesi', 'layanan', 'paket', 'kg'];
         case ItemType.rental:
-          return const ['jam', 'hari', 'sesi'];
+          return const ['hari', 'jam', 'minggu', 'bulan', 'sesi'];
         case ItemType.barang:
           return const ['pcs', 'pack', 'box', 'botol', 'porsi', 'kg'];
       }
@@ -2296,21 +2419,25 @@ class _PosScreenState extends State<PosScreen> {
                             child: TextField(
                               controller: qtyCtrl,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Jumlah',
-                                border: OutlineInputBorder(),
+                              decoration: InputDecoration(
+                                labelText: isRental
+                                    ? 'Jml Unit'
+                                    : isJasa
+                                        ? 'Jml Jasa'
+                                        : 'Jumlah',
+                                border: const OutlineInputBorder(),
                               ),
                             ),
                           ),
-                          if (isRental) ...[
+                          if (isRental || isJasa) ...[
                             const SizedBox(width: 10),
                             Expanded(
                               child: TextField(
                                 controller: durasiCtrl,
                                 keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Durasi',
-                                  border: OutlineInputBorder(),
+                                decoration: InputDecoration(
+                                  labelText: isRental ? 'Lama Sewa' : 'Durasi Jasa',
+                                  border: const OutlineInputBorder(),
                                 ),
                               ),
                             ),
@@ -2319,12 +2446,12 @@ class _PosScreenState extends State<PosScreen> {
                               child: DropdownButtonFormField<String>(
                                 key: ValueKey('satuan_adhoc_${selectedTipe.name}'),
                                 isExpanded: true,
-                                initialValue: selectedSatuan,
+                                initialValue: _resolveDurationUnit(selectedSatuan),
                                 decoration: const InputDecoration(
-                                  labelText: 'Satuan',
+                                  labelText: 'Satuan Waktu',
                                   border: OutlineInputBorder(),
                                 ),
-                                items: satuanList
+                                items: _durationUnitOptions
                                     .map((s) => DropdownMenuItem<String>(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
                                     .toList(),
                                 onChanged: isSaving
@@ -2461,7 +2588,9 @@ class _PosScreenState extends State<PosScreen> {
                             kuantitas: qty > 0 ? qty : 1,
                             tipe: selectedTipe,
                             durasi: durasi > 0 ? durasi : 1,
-                            unitDurasi: selectedSatuan,
+                            unitDurasi: (isRental || isJasa)
+                                ? _resolveDurationUnit(selectedSatuan)
+                                : selectedSatuan,
                             catatan: catatanCtrl.text.trim(),
                           );
                           Navigator.pop(ctx);
@@ -2524,7 +2653,9 @@ class _PosScreenState extends State<PosScreen> {
                           pos.tambahKeKeranjang(
                             saved,
                             tipe: selectedTipe,
-                            unitDurasi: isRental ? saved.satuan : 'jam',
+                            unitDurasi: (isRental || isJasa)
+                                ? _resolveDurationUnit(saved.satuan, fallback: 'hari')
+                                : 'jam',
                           );
                         }
 
@@ -2580,9 +2711,7 @@ class _PosScreenState extends State<PosScreen> {
     );
 
     ItemType curTipe = item.tipe;
-    const allowedDurasi = ['jam', 'hari', 'sesi'];
-    String curUnitDurasi =
-        allowedDurasi.contains(item.unitDurasi) ? item.unitDurasi : 'jam';
+    String curUnitDurasi = _resolveDurationUnit(item.unitDurasi, fallback: 'hari');
 
     showDialog(
       context: context,
@@ -2658,7 +2787,11 @@ class _PosScreenState extends State<PosScreen> {
                             readOnly: isCatalogItem,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: curTipe == ItemType.rental ? 'Tarif Sewa (Rp)' : 'Harga Satuan (Rp)',
+                              labelText: curTipe == ItemType.rental
+                                  ? 'Tarif Sewa / $curUnitDurasi (Rp)'
+                                  : curTipe == ItemType.jasa
+                                      ? 'Tarif Jasa / $curUnitDurasi (Rp)'
+                                      : 'Harga Satuan (Rp)',
                               border: const OutlineInputBorder(),
                               filled: isCatalogItem,
                               fillColor: isCatalogItem ? const Color(0xFFF1F5F9) : null,
@@ -2667,19 +2800,23 @@ class _PosScreenState extends State<PosScreen> {
                         ),
                         const SizedBox(width: 10),
                         SizedBox(
-                          width: 80,
+                          width: 96,
                           child: TextField(
                             controller: qtyCtrl,
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Qty',
-                              border: OutlineInputBorder(),
+                            decoration: InputDecoration(
+                              labelText: curTipe == ItemType.rental
+                                  ? 'Jml Unit'
+                                  : curTipe == ItemType.jasa
+                                      ? 'Jml Jasa'
+                                      : 'Qty',
+                              border: const OutlineInputBorder(),
                             ),
                           ),
                         ),
                       ],
                     ),
-                    if (curTipe == ItemType.rental) ...[
+                    if (curTipe == ItemType.rental || curTipe == ItemType.jasa) ...[
                       const SizedBox(height: 12),
                       Row(
                         children: [
@@ -2687,20 +2824,23 @@ class _PosScreenState extends State<PosScreen> {
                             child: TextField(
                               controller: durasiCtrl,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Lama Sewa',
-                                border: OutlineInputBorder(),
+                              decoration: InputDecoration(
+                                labelText: curTipe == ItemType.rental
+                                    ? 'Lama Sewa'
+                                    : 'Durasi Penggunaan Jasa',
+                                border: const OutlineInputBorder(),
                               ),
                             ),
                           ),
                           const SizedBox(width: 10),
                           DropdownButton<String>(
                             value: curUnitDurasi,
-                            items: const [
-                              DropdownMenuItem(value: 'jam', child: Text('Jam')),
-                              DropdownMenuItem(value: 'hari', child: Text('Hari')),
-                              DropdownMenuItem(value: 'sesi', child: Text('Sesi')),
-                            ],
+                            items: _durationUnitOptions
+                                .map((u) => DropdownMenuItem<String>(
+                                      value: u,
+                                      child: Text(u[0].toUpperCase() + u.substring(1)),
+                                    ))
+                                .toList(),
                             onChanged: (val) {
                               if (val != null) {
                                 setModalState(() => curUnitDurasi = val);

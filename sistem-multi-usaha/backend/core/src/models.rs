@@ -140,6 +140,8 @@ pub struct ShiftKasirModel {
     pub waktu_buka: String,
     pub waktu_tutup: Option<String>,
     pub status: StatusShift,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selisih: Option<f64>,
 }
 
 // ==================== LIFECYCLE ORDER RENTAL & JASA ====================
