@@ -89,7 +89,7 @@ pub async fn chat_ai(
     claims: Claims,
     Json(payload): Json<ChatAiRequest>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     let raw_msg = payload
@@ -414,7 +414,7 @@ pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     let rows = sqlx::query_as::<_, (i32, String, chrono::NaiveDateTime)>(
@@ -452,7 +452,7 @@ pub async fn list_messages(
     claims: Claims,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     let owned: Option<i32> =
@@ -514,6 +514,9 @@ pub async fn get_forecast(
     Path(unit_id): Path<i64>,
     Query(query): Query<HorizonQuery>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+        return err;
+    }
     let owner_id = claims.owner_id;
     if let Err(err) = ensure_unit_access(&state, &claims, unit_id).await {
         return err;
@@ -621,6 +624,9 @@ pub async fn get_product_forecast(
     Path(unit_id): Path<i64>,
     Query(query): Query<HorizonQuery>,
 ) -> impl IntoResponse {
+    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+        return err;
+    }
     if let Err(err) = ensure_unit_access(&state, &claims, unit_id).await {
         return err;
     }
@@ -942,7 +948,7 @@ pub async fn get_reallocation(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     let rows = sqlx::query_as::<
@@ -1181,7 +1187,7 @@ pub async fn what_if(
     claims: Claims,
     Json(payload): Json<WhatIfPayload>,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     if payload.unit_sumber_id == payload.unit_tujuan_id {

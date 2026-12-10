@@ -550,8 +550,13 @@ BEGIN
             (elem->>'product_id')::INT AS product_id,
             SUM(COALESCE((elem->>'qty')::BIGINT, 1)) AS total_qty
         FROM jsonb_array_elements(p_items) AS elem
+        LEFT JOIN products p ON p.id = (elem->>'product_id')::INT
         WHERE COALESCE((elem->>'product_id')::INT, 0) > 0
-          AND LOWER(COALESCE(elem->>'tipe', 'barang')) IN ('barang', 'rental')
+          AND LOWER(COALESCE(
+                CASE WHEN LOWER(COALESCE(p.kategori, '')) IN ('barang', 'rental', 'jasa') THEN p.kategori ELSE NULL END,
+                elem->>'tipe',
+                'barang'
+              )) IN ('barang', 'rental')
         GROUP BY (elem->>'product_id')::INT
         ORDER BY (elem->>'product_id')::INT ASC
     LOOP
@@ -585,12 +590,23 @@ BEGIN
     LOOP
         v_prod_id := NULLIF(COALESCE((item->>'product_id')::INT, 0), 0);
         v_qty := COALESCE((item->>'qty')::INT, 1);
-         v_harga := (item->>'harga_satuan')::NUMERIC;
-         v_harga_beli := 0;
-         SELECT COALESCE(harga_beli, 0) INTO v_harga_beli FROM products WHERE id = v_prod_id;
-         v_diskon_item := COALESCE((item->>'diskon')::NUMERIC, 0);
-        v_subtotal := GREATEST((v_harga * v_qty) - v_diskon_item, 0);
+        v_harga := (item->>'harga_satuan')::NUMERIC;
+        v_harga_beli := 0;
         v_tipe := COALESCE(item->>'tipe', 'barang');
+        IF v_prod_id IS NOT NULL THEN
+            SELECT
+                COALESCE(harga_beli, 0),
+                CASE
+                    WHEN LOWER(COALESCE(kategori, '')) = 'jasa' THEN 'jasa'
+                    WHEN LOWER(COALESCE(kategori, '')) = 'rental' THEN 'rental'
+                    ELSE 'barang'
+                END
+            INTO v_harga_beli, v_tipe
+            FROM products
+            WHERE id = v_prod_id;
+        END IF;
+        v_diskon_item := COALESCE((item->>'diskon')::NUMERIC, 0);
+        v_subtotal := GREATEST((v_harga * v_qty) - v_diskon_item, 0);
         v_custom_nama := item->>'nama';
         v_durasi := COALESCE((item->>'durasi')::INT, 1);
         v_unit_durasi := item->>'unit_durasi';
@@ -869,6 +885,7 @@ CREATE TABLE IF NOT EXISTS qris_payments (
     cart_snapshot JSONB NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'paid', 'expired', 'cancelled', 'failed')),
+    gobiz_merchant_id VARCHAR(120),
     gobiz_tx_id VARCHAR(120) UNIQUE,
     trx_id INT REFERENCES transactions(id) ON DELETE SET NULL,
     confirmed_by VARCHAR(30),
@@ -882,8 +899,8 @@ CREATE INDEX IF NOT EXISTS ix_qris_payments_unit_status ON qris_payments(unit_id
 CREATE INDEX IF NOT EXISTS ix_qris_payments_status_expires
     ON qris_payments(status, expires_at)
     WHERE status = 'pending';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_unit_amount
-    ON qris_payments(unit_id, total_amount)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_merchant_amount
+    ON qris_payments(owner_id, COALESCE(gobiz_merchant_id, 'unit:' || unit_id::text), total_amount)
     WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS ix_qris_payments_trx_id
     ON qris_payments(trx_id) WHERE trx_id IS NOT NULL;

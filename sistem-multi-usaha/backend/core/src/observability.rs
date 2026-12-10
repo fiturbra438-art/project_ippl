@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::Instrument;
 
-use crate::ratelimit::extract_client_ip;
+use crate::ratelimit::extract_client_ip_with_hops;
 use crate::state::AppState;
 
 pub const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -98,6 +98,8 @@ pub fn check_metrics_access(
     headers: &HeaderMap,
     peer_addr: Option<SocketAddr>,
     trust_proxy_headers: bool,
+    trust_cloudflare_headers: bool,
+    trusted_proxy_hops: usize,
     metrics_bearer_token: Option<&str>,
     is_production: bool,
 ) -> Result<(), StatusCode> {
@@ -113,20 +115,48 @@ pub fn check_metrics_access(
         };
     }
 
+    // Di mode production tanpa METRICS_BEARER_TOKEN, hanya izinkan loopback langsung
+    // (127.0.0.1 / ::1) tanpa header proxy publik agar traffic Cloudflare Tunnel/Docker
+    // tidak dapat mengakses /metrics secara publik.
+    if is_production {
+        let peer_loopback = peer_addr.is_some_and(|addr| addr.ip().is_loopback());
+        if !peer_loopback {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let has_proxy_header = headers.contains_key("cf-connecting-ip")
+            || headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip");
+        if has_proxy_header {
+            let forwarded =
+                extract_client_ip_with_hops(headers, peer_addr, true, true, trusted_proxy_hops);
+            match forwarded.parse::<IpAddr>() {
+                Ok(ip) if ip.is_loopback() => {}
+                _ => return Err(StatusCode::FORBIDDEN),
+            }
+        }
+        return Ok(());
+    }
+
     let peer_internal = match peer_addr {
         Some(addr) => is_internal_ip(addr.ip()),
-        None => !is_production,
+        None => true,
     };
     if !peer_internal {
         return Err(StatusCode::FORBIDDEN);
     }
 
     if trust_proxy_headers {
-        let client_ip_str = extract_client_ip(headers, peer_addr, true);
+        let client_ip_str = extract_client_ip_with_hops(
+            headers,
+            peer_addr,
+            true,
+            trust_cloudflare_headers,
+            trusted_proxy_hops,
+        );
         match client_ip_str.parse::<IpAddr>() {
             Ok(ip) if is_internal_ip(ip) => Ok(()),
             Ok(_) => Err(StatusCode::FORBIDDEN),
-            Err(_) if !is_production && peer_addr.is_none() => Ok(()),
+            Err(_) if peer_addr.is_none() => Ok(()),
             Err(_) => Err(StatusCode::FORBIDDEN),
         }
     } else {
@@ -395,6 +425,8 @@ pub async fn metrics_handler(
         &headers,
         peer_addr,
         state.auth_config.trust_proxy_headers,
+        state.auth_config.trust_cloudflare_headers,
+        state.auth_config.trusted_proxy_hops,
         state.metrics_bearer_token.as_deref(),
         state.is_production,
     ) {
@@ -438,18 +470,36 @@ mod tests {
         let mut headers = HeaderMap::new();
         let public_peer: SocketAddr = "198.51.100.20:44321".parse().unwrap();
         let private_peer: SocketAddr = "172.18.0.5:39100".parse().unwrap();
+        let loopback_peer: SocketAddr = "127.0.0.1:39100".parse().unwrap();
 
-        // Tanpa token: IP publik ditolak, IP internal diizinkan
+        // Production tanpa token: IP publik & Docker private IP ditolak, hanya loopback langsung diizinkan
         assert_eq!(
-            check_metrics_access(&headers, Some(public_peer), false, None, true),
+            check_metrics_access(&headers, Some(public_peer), false, false, 1, None, true),
             Err(StatusCode::FORBIDDEN)
         );
-        assert!(check_metrics_access(&headers, Some(private_peer), false, None, true).is_ok());
-
-        // Di balik reverse proxy (trust_proxy_headers=true), X-Forwarded-For publik wajib ditolak
-        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.88"));
         assert_eq!(
-            check_metrics_access(&headers, Some(private_peer), true, None, true),
+            check_metrics_access(&headers, Some(private_peer), false, false, 1, None, true),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert!(
+            check_metrics_access(&headers, Some(loopback_peer), false, false, 1, None, true)
+                .is_ok()
+        );
+
+        // Non-production tanpa token: private Docker IP diizinkan jika tanpa header proxy publik
+        assert!(
+            check_metrics_access(&headers, Some(private_peer), false, false, 1, None, false)
+                .is_ok()
+        );
+
+        // Di balik Cloudflare / reverse proxy: CF-Connecting-IP publik wajib ditolak
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.88"));
+        assert_eq!(
+            check_metrics_access(&headers, Some(private_peer), true, true, 1, None, false),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_metrics_access(&headers, Some(loopback_peer), true, true, 1, None, true),
             Err(StatusCode::FORBIDDEN)
         );
 
@@ -459,6 +509,8 @@ mod tests {
                 &headers,
                 Some(private_peer),
                 true,
+                true,
+                1,
                 Some("secret-metrics-token"),
                 true
             ),
@@ -472,6 +524,8 @@ mod tests {
             &headers,
             Some(public_peer),
             true,
+            true,
+            1,
             Some("secret-metrics-token"),
             true
         )

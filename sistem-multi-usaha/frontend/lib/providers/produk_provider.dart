@@ -80,9 +80,11 @@ class ProdukProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> updateStok(int produkId, int penambahan) async {
+  Future<bool> updateStok(int produkId, int penambahan, {int? unitId}) async {
     _lastError = null;
-    final idx = _daftarProduk.indexWhere((p) => p.id == produkId);
+    final idx = _daftarProduk.indexWhere(
+      (p) => p.id == produkId && (unitId == null || p.unitId == unitId),
+    );
     if (idx == -1 || penambahan == 0) {
       _lastError = 'Produk atau perubahan stok tidak valid.';
       return false;

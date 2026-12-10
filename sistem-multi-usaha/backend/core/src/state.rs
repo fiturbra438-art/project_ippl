@@ -586,8 +586,13 @@ impl AppState {
                         (elem->>'product_id')::INT AS product_id,
                         SUM(COALESCE((elem->>'qty')::BIGINT, 1)) AS total_qty
                     FROM jsonb_array_elements(p_items) AS elem
+                    LEFT JOIN products p ON p.id = (elem->>'product_id')::INT
                     WHERE COALESCE((elem->>'product_id')::INT, 0) > 0
-                      AND LOWER(COALESCE(elem->>'tipe', 'barang')) IN ('barang', 'rental')
+                      AND LOWER(COALESCE(
+                            CASE WHEN LOWER(COALESCE(p.kategori, '')) IN ('barang', 'rental', 'jasa') THEN p.kategori ELSE NULL END,
+                            elem->>'tipe',
+                            'barang'
+                          )) IN ('barang', 'rental')
                     GROUP BY (elem->>'product_id')::INT
                     ORDER BY (elem->>'product_id')::INT ASC
                 LOOP
@@ -620,10 +625,21 @@ impl AppState {
                     v_qty := COALESCE((item->>'qty')::INT, 1);
                     v_harga := (item->>'harga_satuan')::NUMERIC;
                     v_harga_beli := 0;
-                    SELECT COALESCE(harga_beli, 0) INTO v_harga_beli FROM products WHERE id = v_prod_id;
+                    v_tipe := COALESCE(item->>'tipe', 'barang');
+                    IF v_prod_id IS NOT NULL THEN
+                        SELECT
+                            COALESCE(harga_beli, 0),
+                            CASE
+                                WHEN LOWER(COALESCE(kategori, '')) = 'jasa' THEN 'jasa'
+                                WHEN LOWER(COALESCE(kategori, '')) = 'rental' THEN 'rental'
+                                ELSE 'barang'
+                            END
+                        INTO v_harga_beli, v_tipe
+                        FROM products
+                        WHERE id = v_prod_id;
+                    END IF;
                     v_diskon_item := COALESCE((item->>'diskon')::NUMERIC, 0);
                     v_subtotal := GREATEST((v_harga * v_qty) - v_diskon_item, 0);
-                    v_tipe := COALESCE(item->>'tipe', 'barang');
                     v_custom_nama := item->>'nama';
                     v_durasi := COALESCE((item->>'durasi')::INT, 1);
                     v_unit_durasi := item->>'unit_durasi';
@@ -768,11 +784,36 @@ impl AppState {
         .await
         .expect("Gagal membuat partial index status_expires qris_payments");
         sqlx::query(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_unit_amount ON qris_payments(unit_id, total_amount) WHERE status = 'pending'",
+            "ALTER TABLE qris_payments ADD COLUMN IF NOT EXISTS gobiz_merchant_id VARCHAR(120)",
         )
         .execute(&pool)
         .await
-        .expect("Gagal membuat unique partial index qris_payments");
+        .expect("Gagal menambah kolom gobiz_merchant_id pada qris_payments");
+        sqlx::query(
+            "UPDATE qris_payments q
+             SET gobiz_merchant_id = c.gobiz_merchant_id
+             FROM unit_gobiz_configs c
+             WHERE q.gobiz_merchant_id IS NULL
+               AND q.status = 'pending'
+               AND c.unit_id = q.unit_id
+               AND c.owner_id = q.owner_id
+               AND c.gobiz_merchant_id IS NOT NULL",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal backfill gobiz_merchant_id qris_payments");
+        sqlx::query("DROP INDEX IF EXISTS uq_qris_pending_unit_amount")
+            .execute(&pool)
+            .await
+            .expect("Gagal menghapus index lama uq_qris_pending_unit_amount");
+        sqlx::query(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_qris_pending_merchant_amount
+             ON qris_payments(owner_id, COALESCE(gobiz_merchant_id, 'unit:' || unit_id::text), total_amount)
+             WHERE status = 'pending'",
+        )
+        .execute(&pool)
+        .await
+        .expect("Gagal membuat unique partial index merchant qris_payments");
         // Izinkan unique_code = 0 untuk mode Tagih via QRIS nominal persis pada DB yang sudah ada
         sqlx::query(
             "ALTER TABLE qris_payments DROP CONSTRAINT IF EXISTS qris_payments_unique_code_check",

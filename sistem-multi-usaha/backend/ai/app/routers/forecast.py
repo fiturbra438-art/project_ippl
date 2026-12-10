@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.ai import ApiResponse
-from app.security import Claims, ensure_roles, ensure_unit_access, get_claims
+from app.security import Claims, ensure_owner, ensure_roles, ensure_unit_access, get_claims
 from app.services.forecasting import (
     generate_forecast,
     generate_product_forecast,
@@ -20,6 +20,7 @@ def get_forecast(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
+    ensure_roles(claims, ("owner", "manager"))
     ensure_unit_access(db, claims, unit_id)
     data = generate_forecast(db, unit_id, claims.owner_id, horizon)
     if data is None:
@@ -41,6 +42,7 @@ def get_product_forecast(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
+    ensure_roles(claims, ("owner", "manager"))
     ensure_unit_access(db, claims, unit_id)
     data = generate_product_forecast(db, unit_id, claims.owner_id, horizon)
     if data is None:
@@ -60,7 +62,7 @@ def get_reallocation(
     claims: Claims = Depends(get_claims),
     db: Session = Depends(get_db),
 ):
-    ensure_roles(claims, ("owner", "manager", "auditor"))
+    ensure_owner(claims)
     data = generate_reallocation(db, claims.owner_id)
     return ApiResponse(
         status="success",

@@ -8,6 +8,7 @@ pub const DEFAULT_AUTH_RATE_LIMIT_IP_MAX: usize = 50;
 pub const DEFAULT_AUTH_RATE_LIMIT_ACCOUNT_MAX: usize = 10;
 pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 900;
 pub const DEFAULT_OTP_COOLDOWN_SECS: u64 = 60;
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 
 const SWEEP_OP_INTERVAL: usize = 64;
 const MAX_TRACKED_KEYS: usize = 8192;
@@ -21,6 +22,7 @@ pub struct AuthSecurityConfig {
     pub otp_cooldown: Duration,
     pub trust_proxy_headers: bool,
     pub trust_cloudflare_headers: bool,
+    pub trusted_proxy_hops: usize,
 }
 
 impl Default for AuthSecurityConfig {
@@ -32,6 +34,7 @@ impl Default for AuthSecurityConfig {
             otp_cooldown: Duration::from_secs(DEFAULT_OTP_COOLDOWN_SECS),
             trust_proxy_headers: false,
             trust_cloudflare_headers: false,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
     }
 }
@@ -78,6 +81,10 @@ impl AuthSecurityConfig {
         let otp_cooldown_secs = parse_u64(lookup("OTP_COOLDOWN_SECS"), DEFAULT_OTP_COOLDOWN_SECS);
         let trust_proxy_headers = parse_bool(lookup("TRUST_PROXY_HEADERS"));
         let trust_cloudflare_headers = parse_bool(lookup("TRUST_CLOUDFLARE_HEADERS"));
+        let trusted_proxy_hops = parse_usize(
+            lookup("TRUSTED_PROXY_HOPS"),
+            DEFAULT_TRUSTED_PROXY_HOPS,
+        );
 
         Self {
             ip_max,
@@ -86,6 +93,7 @@ impl AuthSecurityConfig {
             otp_cooldown: Duration::from_secs(otp_cooldown_secs),
             trust_proxy_headers,
             trust_cloudflare_headers,
+            trusted_proxy_hops,
         }
     }
 }
@@ -103,6 +111,22 @@ pub fn extract_client_ip_with_cloudflare(
     peer_addr: Option<SocketAddr>,
     trust_proxy_headers: bool,
     trust_cloudflare_headers: bool,
+) -> String {
+    extract_client_ip_with_hops(
+        headers,
+        peer_addr,
+        trust_proxy_headers,
+        trust_cloudflare_headers,
+        DEFAULT_TRUSTED_PROXY_HOPS,
+    )
+}
+
+pub fn extract_client_ip_with_hops(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    trust_proxy_headers: bool,
+    trust_cloudflare_headers: bool,
+    trusted_proxy_hops: usize,
 ) -> String {
     if trust_proxy_headers {
         if trust_cloudflare_headers {
@@ -123,11 +147,15 @@ pub fn extract_client_ip_with_cloudflare(
             }
         }
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|h| h.to_str().ok()) {
-            if let Some(ip) = xff
+            // Baca dari sisi kanan sesuai jumlah trusted proxy hops agar IP spoofed di sisi kiri diabaikan.
+            let valid_ips: Vec<IpAddr> = xff
                 .split(',')
-                .find_map(|part| part.trim().parse::<IpAddr>().ok())
-            {
-                return ip.to_string();
+                .filter_map(|part| part.trim().parse::<IpAddr>().ok())
+                .collect();
+            if !valid_ips.is_empty() {
+                let hops = trusted_proxy_hops.max(1);
+                let idx = valid_ips.len().saturating_sub(hops);
+                return valid_ips[idx].to_string();
             }
         }
     }
@@ -345,6 +373,7 @@ mod tests {
             otp_cooldown: Duration::from_secs(60),
             trust_proxy_headers: false,
             trust_cloudflare_headers: false,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         };
         let start = Instant::now();
         let shared_ip = "203.0.113.10";
@@ -409,6 +438,7 @@ mod tests {
         assert_eq!(defaults.otp_cooldown, Duration::from_secs(60));
         assert!(!defaults.trust_proxy_headers);
         assert!(!defaults.trust_cloudflare_headers);
+        assert_eq!(defaults.trusted_proxy_hops, 1);
 
         let custom = AuthSecurityConfig::from_lookup(|key| match key {
             "AUTH_RATE_LIMIT_IP_MAX" => Some("120".to_string()),
@@ -417,6 +447,7 @@ mod tests {
             "OTP_COOLDOWN_SECS" => Some("45".to_string()),
             "TRUST_PROXY_HEADERS" => Some("true".to_string()),
             "TRUST_CLOUDFLARE_HEADERS" => Some("true".to_string()),
+            "TRUSTED_PROXY_HOPS" => Some("2".to_string()),
             _ => None,
         });
         assert_eq!(custom.ip_max, 120);
@@ -425,6 +456,7 @@ mod tests {
         assert_eq!(custom.otp_cooldown, Duration::from_secs(45));
         assert!(custom.trust_proxy_headers);
         assert!(custom.trust_cloudflare_headers);
+        assert_eq!(custom.trusted_proxy_hops, 2);
 
         // Nilai tidak valid / nol jatuh kembali ke default aman
         let invalid = AuthSecurityConfig::from_lookup(|key| match key {
@@ -470,14 +502,19 @@ mod tests {
             "1.2.3.4".to_string()
         );
 
-        // Jika X-Real-IP tidak ada, fallback ke X-Forwarded-For lalu ConnectInfo
+        // Jika X-Real-IP tidak ada, baca X-Forwarded-For dari sisi kanan sesuai trusted_proxy_hops
+        // sehingga IP spoofed di sisi kiri (9.9.9.9) tidak mem-bypass rate limiter.
         let mut only_xff = HeaderMap::new();
         only_xff.insert(
             "x-forwarded-for",
-            HeaderValue::from_static("198.51.100.42, 10.0.0.1"),
+            HeaderValue::from_static("9.9.9.9, 198.51.100.42, 10.0.0.1"),
         );
         assert_eq!(
             extract_client_ip(&only_xff, Some(peer), true),
+            "10.0.0.1".to_string()
+        );
+        assert_eq!(
+            extract_client_ip_with_hops(&only_xff, Some(peer), true, false, 2),
             "198.51.100.42".to_string()
         );
 

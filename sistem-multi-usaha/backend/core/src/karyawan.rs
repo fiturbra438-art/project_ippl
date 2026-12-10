@@ -4,10 +4,10 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::auth::{ensure_roles, ensure_unit_access, hash_password_async};
+use crate::auth::{accessible_unit_ids, ensure_roles, ensure_unit_access, hash_password_async};
 use crate::models::{AuditLogModel, Claims, KaryawanAccount, PeranPengguna};
 use crate::schemas::{ApiResponse, CreateKaryawanRequest, UpdateKaryawanRequest};
 use crate::state::AppState;
@@ -87,9 +87,27 @@ pub async fn list_karyawan(
         }
     }
 
+    let manager_unit_scope: Option<HashSet<i64>> = if claims.role == "manager" {
+        match accessible_unit_ids(&state, &claims).await {
+            Ok(ids) => Some(ids.into_iter().map(|id| id as i64).collect()),
+            Err(err) => return err,
+        }
+    } else {
+        None
+    };
+
     let mut hasil: Vec<KaryawanAccount> = Vec::with_capacity(users.len());
     for u in users {
         let unit_ids = units_by_user.remove(&u.0).unwrap_or_default();
+
+        if let Some(allowed_units) = &manager_unit_scope {
+            if u.5 == "manager"
+                || unit_ids.is_empty()
+                || !unit_ids.iter().all(|uid| allowed_units.contains(uid))
+            {
+                continue;
+            }
+        }
 
         hasil.push(KaryawanAccount {
             id: u.0 as i64,
@@ -693,7 +711,7 @@ pub async fn list_audit_logs(
     State(state): State<Arc<AppState>>,
     claims: Claims,
 ) -> impl IntoResponse {
-    if let Err(err) = ensure_roles(&claims, &["owner", "manager"]) {
+    if let Err(err) = ensure_roles(&claims, &["owner"]) {
         return err;
     }
     let owner_id = claims.owner_id;

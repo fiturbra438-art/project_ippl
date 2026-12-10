@@ -19,6 +19,13 @@ class Claims(BaseModel):
     exp: int
 
 
+def normalize_role(raw_role: str | None) -> str:
+    role = (raw_role or "").strip().lower()
+    if role == "admin_gudang":
+        return "kepala_gudang"
+    return role
+
+
 def get_claims(authorization: str = Header(default=""), db: Session = Depends(get_db)) -> Claims:
     if not authorization.startswith("Bearer "):
         raise HTTPException(
@@ -37,8 +44,14 @@ def get_claims(authorization: str = Header(default=""), db: Session = Depends(ge
         """), {"user_id": claims.user_id}).mappings().first()
         if not row or not row["aktif"] or not row["owner_aktif"] or row["owner_id"] != claims.owner_id:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Akun tidak aktif atau sesi tidak lagi berlaku.")
+        normalized_role = normalize_role(row["role"])
+        if normalized_role == "auditor":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Peran auditor sudah dihapus dan tidak lagi memiliki akses.",
+            )
         claims.sub = row["email"]
-        claims.role = row["role"]
+        claims.role = normalized_role
         claims.tier = row["tier"]
         return claims
     except jwt.ExpiredSignatureError:

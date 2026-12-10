@@ -34,11 +34,12 @@ impl FromRequestParts<Arc<AppState>> for ClientIp {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.0);
-        let ip = crate::ratelimit::extract_client_ip_with_cloudflare(
+        let ip = crate::ratelimit::extract_client_ip_with_hops(
             &parts.headers,
             peer_addr,
             state.auth_config.trust_proxy_headers,
             state.auth_config.trust_cloudflare_headers,
+            state.auth_config.trusted_proxy_hops,
         );
         Ok(ClientIp(ip))
     }
@@ -1177,7 +1178,7 @@ pub async fn upgrade_owner_tier(
         "UPDATE users
          SET tier = $1, kuota_unit_usaha = $2, sisa_kuota_ai = $3
          WHERE id = $4 AND role = 'owner'
-         RETURNING nama, email, nama_bisnis",
+         RETURNING nama, email, nama_perusahaan",
     )
     .bind(tier_str)
     .bind(kuota_unit)

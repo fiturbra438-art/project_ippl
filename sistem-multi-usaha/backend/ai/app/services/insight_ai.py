@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -213,7 +214,9 @@ def _generate_with_gemini(
     )
 
     max_tokens = bounded_setting("AI_MAX_TOKENS", 800, 64, 2048)
-    timeout_ms = bounded_setting("AI_TIMEOUT_SECONDS", 20, 2, 45) * 1000
+    # Anggaran wall-clock total dijaga <= 16 detik agar selesai di bawah timeout gateway Rust (20 detik).
+    total_budget_secs = bounded_setting("AI_TIMEOUT_SECONDS", 15, 2, 16)
+    deadline = time.monotonic() + total_budget_secs
     generation_config = {"max_output_tokens": max_tokens}
     thinking_level = os.getenv("GEMINI_THINKING_LEVEL", "").strip().lower()
     if thinking_level in THINKING_LEVELS:
@@ -221,16 +224,21 @@ def _generate_with_gemini(
 
     candidate_models = [model] + [m for m in GEMINI_FALLBACK_MODELS if m != model]
 
-    try:
-        client = genai.Client(
-            api_key=api_key,
-            http_options={"timeout": timeout_ms},
-        )
-    except Exception:
-        raise ProviderUnavailable from None
-
     for candidate in candidate_models:
+        remaining_secs = deadline - time.monotonic()
+        if remaining_secs < 2.5:
+            logger.warning(
+                "Sisa anggaran waktu Gemini (%.2fs) tidak cukup untuk mencoba model %s.",
+                remaining_secs,
+                candidate,
+            )
+            break
+        per_attempt_ms = max(2000, int(remaining_secs * 1000))
         try:
+            client = genai.Client(
+                api_key=api_key,
+                http_options={"timeout": per_attempt_ms},
+            )
             interaction = client.interactions.create(
                 model=candidate,
                 system_instruction=system_instruction,
@@ -280,7 +288,7 @@ def _generate_with_openai(
         },
     )
     try:
-        with urlopen(request, timeout=bounded_setting("AI_TIMEOUT_SECONDS", 20, 1, 30)) as response:
+        with urlopen(request, timeout=bounded_setting("AI_TIMEOUT_SECONDS", 15, 1, 16)) as response:
             raw = response.read(131073)
         if len(raw) > 131072:
             raise ValueError
@@ -325,14 +333,31 @@ def generate_reply(message: str, history: list[dict], context: dict) -> tuple[st
     raise ProviderUnavailable
 
 
+def _refund_quota(db: Session, owner_id: int) -> None:
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE users SET sisa_kuota_ai = COALESCE(sisa_kuota_ai, 0) + 1
+                WHERE id = :owner_id
+                """
+            ),
+            {"owner_id": owner_id},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def build_reply(
     db: Session,
     claims: Claims,
     message: str,
     conversation_id: int | None = None,
 ) -> dict:
-    # Fase 1 (TX singkat): Validasi sesi, reservasi kuota, baca context & history, lalu COMMIT
+    # Fase 1 (TX singkat): Validasi sesi (jika ada), reservasi kuota, baca context & history, lalu COMMIT
     # agar exclusive row-lock pada tabel `users` dilepas sebelum panggilan jaringan LLM.
+    # Pembuatan sesi baru ditunda ke Fase 3 agar kegagalan LLM tidak meninggalkan sesi kosong (orphan).
     quota_reserved = False
     try:
         db.execute(text("SET LOCAL lock_timeout = '3s'"))
@@ -363,26 +388,18 @@ def build_reply(
         if remaining is None:
             raise QuotaExceeded
 
-        if conversation_id is None:
-            conversation_id = db.execute(
+        if conversation_id is not None:
+            history = db.execute(
                 text(
                     """
-                    INSERT INTO chat_sessions (owner_id, title)
-                    VALUES (:owner_id, :title) RETURNING id
+                    SELECT peran AS role, isi AS content FROM chat_messages
+                    WHERE session_id = :id ORDER BY id DESC LIMIT 20
                     """
                 ),
-                {"owner_id": claims.owner_id, "title": message[:120]},
-            ).scalar_one()
-
-        history = db.execute(
-            text(
-                """
-                SELECT peran AS role, isi AS content FROM chat_messages
-                WHERE session_id = :id ORDER BY id DESC LIMIT 20
-                """
-            ),
-            {"id": conversation_id},
-        ).mappings().all()
+                {"id": conversation_id},
+            ).mappings().all()
+        else:
+            history = []
 
         context = business_context(db, claims.owner_id)
         db.commit()
@@ -400,23 +417,22 @@ def build_reply(
         )
     except Exception:
         if quota_reserved:
-            try:
-                db.execute(
-                    text(
-                        """
-                        UPDATE users SET sisa_kuota_ai = COALESCE(sisa_kuota_ai, 0) + 1
-                        WHERE id = :owner_id
-                        """
-                    ),
-                    {"owner_id": claims.owner_id},
-                )
-                db.commit()
-            except Exception:
-                db.rollback()
+            _refund_quota(db, claims.owner_id)
         raise
 
-    # Fase 3 (TX singkat): Simpan percakapan user + assistant
+    # Fase 3 (TX singkat): Buat sesi baru (bila belum ada) & simpan percakapan user + assistant
     try:
+        if conversation_id is None:
+            conversation_id = db.execute(
+                text(
+                    """
+                    INSERT INTO chat_sessions (owner_id, title)
+                    VALUES (:owner_id, :title) RETURNING id
+                    """
+                ),
+                {"owner_id": claims.owner_id, "title": message[:120]},
+            ).scalar_one()
+
         db.execute(
             text(
                 """
@@ -432,6 +448,8 @@ def build_reply(
         db.commit()
     except Exception:
         db.rollback()
+        if quota_reserved:
+            _refund_quota(db, claims.owner_id)
         raise
 
     return {

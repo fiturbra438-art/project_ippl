@@ -1,6 +1,6 @@
 import '../models/laporan.dart';
 import 'csv_download_stub.dart'
-    if (dart.library.html) 'csv_download_web.dart' as platform;
+    if (dart.library.js_interop) 'csv_download_web.dart' as platform;
 
 String _field(Object? value) {
   var text = value?.toString() ?? '';

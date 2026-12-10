@@ -54,6 +54,16 @@ pub struct KategoriSummary {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PerformaUnitSummary {
+    pub unit_id: i64,
+    pub nama_unit: String,
+    pub pemasukan: f64,
+    pub pengeluaran: f64,
+    pub laba_bersih: f64,
+    pub kontribusi_persen: f64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct LaporanKeuanganResponse {
     pub total_pemasukan: f64,
     pub total_pengeluaran: f64,
@@ -66,6 +76,7 @@ pub struct LaporanKeuanganResponse {
     pub laba_kotor: f64,
     pub rincian_pemasukan_per_kategori: Vec<KategoriSummary>,
     pub rincian_pengeluaran_per_kategori: Vec<KategoriSummary>,
+    pub performa_unit: Vec<PerformaUnitSummary>,
 }
 
 // 1. RINGKASAN DASHBOARD OWNER KONSOLIDASI (Strict Auth & Real-Time dari PostgreSQL)
@@ -275,13 +286,15 @@ pub async fn get_laporan_keuangan(
     let rows = sqlx::query_as::<
         _,
         (
+            i32,
+            String,
             rust_decimal::Decimal,
             String,
             rust_decimal::Decimal,
             rust_decimal::Decimal,
         ),
     >(
-        "SELECT t.total, t.metode_bayar,
+        "SELECT t.unit_id, u.nama, t.total, t.metode_bayar,
                 COALESCE((SELECT SUM(ti.harga_satuan * ti.qty)
                           FROM transaction_items ti WHERE ti.trx_id = t.id), t.total),
                 COALESCE((SELECT SUM(COALESCE(NULLIF(ti.harga_beli_saat_transaksi, 0), p.harga_beli, 0) * ti.qty)
@@ -324,8 +337,8 @@ pub async fn get_laporan_keuangan(
                 .into_response();
         }
     };
-    let cash_rows = sqlx::query_as::<_, (String, String, rust_decimal::Decimal)>(
-        "SELECT c.jenis, c.kategori, c.jumlah
+    let cash_rows = sqlx::query_as::<_, (i32, String, String, String, rust_decimal::Decimal)>(
+        "SELECT c.unit_id, u.nama, c.jenis, c.kategori, c.jumlah
          FROM cash_flows c
          JOIN business_units u ON u.id = c.unit_id
          WHERE u.owner_id = $1
@@ -415,15 +428,42 @@ pub async fn get_laporan_keuangan(
         }
     };
 
+    let refund_unit_rows: Vec<(i32, String, rust_decimal::Decimal)> = sqlx::query_as(
+        "SELECT t.unit_id, u.nama, COALESCE(SUM(r.jumlah), 0)
+         FROM transaction_refunds r
+         JOIN transactions t ON t.id = r.transaction_id
+         JOIN business_units u ON u.id = t.unit_id
+         WHERE u.owner_id = $1
+           AND ($2::INT IS NULL OR t.unit_id = $2)
+           AND ($3::DATE IS NULL OR r.created_at >= $3::DATE)
+           AND ($4::DATE IS NULL OR r.created_at < ($4::DATE + INTERVAL '1 day'))
+           AND ($5::TEXT IS NULL OR t.metode_bayar = $5)
+           AND ($6::TEXT IS NULL OR t.status = $6)
+           AND ($7::INT[] IS NULL OR t.unit_id = ANY($7))
+         GROUP BY t.unit_id, u.nama",
+    )
+    .bind(owner_id as i32)
+    .bind(query.unit_id.map(|unit_id| unit_id as i32))
+    .bind(query.tanggal_mulai)
+    .bind(query.tanggal_akhir)
+    .bind(query.metode_pembayaran.as_deref())
+    .bind(selected_status)
+    .bind(scoped_ids.as_deref())
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
     let mut total_pengeluaran = 0.0;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     let mut map_pemasukan: HashMap<String, f64> = HashMap::new();
     let mut map_pengeluaran: HashMap<String, f64> = HashMap::new();
+    // unit_id -> (nama_unit, pemasukan, pengeluaran)
+    let mut map_unit: BTreeMap<i64, (String, f64, f64)> = BTreeMap::new();
     let mut omzet_kotor = 0.0;
     let mut omzet_bersih = 0.0;
     let mut hpp = 0.0;
 
-    for (total_dec, metode, gross_dec, hpp_dec) in rows {
+    for (unit_id, nama_unit, total_dec, metode, gross_dec, hpp_dec) in rows {
         let jml = total_dec.to_f64().unwrap_or_default();
         omzet_bersih += jml;
         omzet_kotor += gross_dec.to_f64().unwrap_or_default();
@@ -431,6 +471,17 @@ pub async fn get_laporan_keuangan(
         *map_pemasukan
             .entry(format!("Penjualan ({})", metode))
             .or_insert(0.0) += jml;
+        let entry = map_unit
+            .entry(unit_id as i64)
+            .or_insert_with(|| (nama_unit, 0.0, 0.0));
+        entry.1 += jml;
+    }
+    for (unit_id, nama_unit, refund_dec) in refund_unit_rows {
+        let ref_val = refund_dec.to_f64().unwrap_or_default();
+        let entry = map_unit
+            .entry(unit_id as i64)
+            .or_insert_with(|| (nama_unit, 0.0, 0.0));
+        entry.1 = (entry.1 - ref_val).max(0.0);
     }
     let penjualan_sebelum_refund = omzet_bersih;
     let diskon = (omzet_kotor - penjualan_sebelum_refund).max(0.0);
@@ -441,14 +492,19 @@ pub async fn get_laporan_keuangan(
         map_pemasukan.insert("Refund Penjualan".to_string(), -refund_total);
     }
 
-    for (jenis, kategori, jumlah) in cash_rows {
+    for (unit_id, nama_unit, jenis, kategori, jumlah) in cash_rows {
         let jml = jumlah.to_f64().unwrap_or(0.0);
+        let entry = map_unit
+            .entry(unit_id as i64)
+            .or_insert_with(|| (nama_unit, 0.0, 0.0));
         if jenis.eq_ignore_ascii_case("masuk") {
             total_pemasukan += jml;
             *map_pemasukan.entry(kategori).or_insert(0.0) += jml;
+            entry.1 += jml;
         } else {
             total_pengeluaran += jml;
             *map_pengeluaran.entry(kategori).or_insert(0.0) += jml;
+            entry.2 += jml;
         }
     }
 
@@ -460,6 +516,27 @@ pub async fn get_laporan_keuangan(
         .into_iter()
         .map(|(kategori, total)| KategoriSummary { kategori, total })
         .collect();
+
+    let total_unit_pemasukan: f64 = map_unit.values().map(|(_, p, _)| p.max(0.0)).sum();
+    let mut performa_unit: Vec<PerformaUnitSummary> = map_unit
+        .into_iter()
+        .map(|(unit_id, (nama_unit, pemasukan, pengeluaran))| {
+            let kontribusi_persen = if total_unit_pemasukan > 0.0 {
+                ((pemasukan.max(0.0) / total_unit_pemasukan) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            PerformaUnitSummary {
+                unit_id,
+                nama_unit,
+                pemasukan,
+                pengeluaran,
+                laba_bersih: pemasukan - pengeluaran,
+                kontribusi_persen,
+            }
+        })
+        .collect();
+    performa_unit.sort_by(|a, b| b.pemasukan.total_cmp(&a.pemasukan));
 
     let res = LaporanKeuanganResponse {
         total_pemasukan,
@@ -473,6 +550,7 @@ pub async fn get_laporan_keuangan(
         laba_kotor: omzet_bersih - hpp,
         rincian_pemasukan_per_kategori,
         rincian_pengeluaran_per_kategori,
+        performa_unit,
     };
 
     (

@@ -314,11 +314,11 @@ class _ProdukScreenState extends State<ProdukScreen> {
                     children: [
                       IconButton(
                         icon: const Icon(Icons.remove_circle_outline_rounded, size: 20, color: AppTheme.textSecondary),
-                        onPressed: () => _adjustStock(context, p.id, -1),
+                        onPressed: () => _adjustStock(context, p.id, -1, unitId: p.unitId),
                       ),
                       IconButton(
                         icon: const Icon(Icons.add_circle_outline_rounded, size: 20, color: AppTheme.primaryBlue),
-                        onPressed: () => _adjustStock(context, p.id, 1),
+                        onPressed: () => _adjustStock(context, p.id, 1, unitId: p.unitId),
                       ),
                     ],
                   ),
@@ -380,12 +380,12 @@ class _ProdukScreenState extends State<ProdukScreen> {
                 children: [
                   IconButton(
                     icon: const Icon(Icons.remove_circle_outline_rounded, color: AppTheme.textSecondary),
-                    onPressed: () => _adjustStock(context, p.id, -1),
+                    onPressed: () => _adjustStock(context, p.id, -1, unitId: p.unitId),
                   ),
                   Text('${p.stok}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   IconButton(
                     icon: const Icon(Icons.add_circle_outline_rounded, color: AppTheme.primaryBlue),
-                    onPressed: () => _adjustStock(context, p.id, 1),
+                    onPressed: () => _adjustStock(context, p.id, 1, unitId: p.unitId),
                   ),
                 ],
               ),
@@ -494,11 +494,13 @@ class _ProdukScreenState extends State<ProdukScreen> {
   Future<void> _adjustStock(
     BuildContext context,
     int productId,
-    int adjustment,
-  ) async {
+    int adjustment, {
+    required int unitId,
+  }) async {
     final success = await context.read<ProdukProvider>().updateStok(
           productId,
           adjustment,
+          unitId: unitId,
         );
     if (!context.mounted) return;
     final provider = context.read<ProdukProvider>();

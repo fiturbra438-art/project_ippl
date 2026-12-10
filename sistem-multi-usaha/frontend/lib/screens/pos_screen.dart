@@ -1094,8 +1094,8 @@ class _PosScreenState extends State<PosScreen> {
       builder: (ctx) => SafeArea(
         top: false,
         child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.86,
-          child: _buildCartPanel(context),
+          height: MediaQuery.sizeOf(ctx).height * 0.86,
+          child: _buildCartPanel(ctx),
         ),
       ),
     );
@@ -2569,6 +2569,7 @@ class _PosScreenState extends State<PosScreen> {
   // 2. DIALOG EDIT DETAIL ITEM DI KERANJANG (HARGA, NAMA, DISKON ITEM, DURASI, CATATAN)
   void _showEditCartItemDialog(BuildContext context, CartItem item) {
     final pos = Provider.of<PosProvider>(context, listen: false);
+    final isCatalogItem = item.produk != null;
     final namaCtrl = TextEditingController(text: item.customNama);
     final hargaCtrl = TextEditingController(text: item.customHarga.round().toString());
     final qtyCtrl = TextEditingController(text: item.kuantitas.toString());
@@ -2579,7 +2580,9 @@ class _PosScreenState extends State<PosScreen> {
     );
 
     ItemType curTipe = item.tipe;
-    String curUnitDurasi = item.unitDurasi;
+    const allowedDurasi = ['jam', 'hari', 'sesi'];
+    String curUnitDurasi =
+        allowedDurasi.contains(item.unitDurasi) ? item.unitDurasi : 'jam';
 
     showDialog(
       context: context,
@@ -2611,20 +2614,33 @@ class _PosScreenState extends State<PosScreen> {
                         ChoiceChip(
                           label: const Text('📦 Barang'),
                           selected: curTipe == ItemType.barang,
-                          onSelected: (_) => setModalState(() => curTipe = ItemType.barang),
+                          onSelected: isCatalogItem
+                              ? null
+                              : (_) => setModalState(() => curTipe = ItemType.barang),
                         ),
                         ChoiceChip(
                           label: const Text('⏱️ Sewa'),
                           selected: curTipe == ItemType.rental,
-                          onSelected: (_) => setModalState(() => curTipe = ItemType.rental),
+                          onSelected: isCatalogItem
+                              ? null
+                              : (_) => setModalState(() => curTipe = ItemType.rental),
                         ),
                         ChoiceChip(
                           label: const Text('🛠️ Jasa'),
                           selected: curTipe == ItemType.jasa,
-                          onSelected: (_) => setModalState(() => curTipe = ItemType.jasa),
+                          onSelected: isCatalogItem
+                              ? null
+                              : (_) => setModalState(() => curTipe = ItemType.jasa),
                         ),
                       ],
                     ),
+                    if (isCatalogItem) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Tipe dan harga satuan item katalog mengikuti master database. Gunakan kolom diskon untuk potongan harga.',
+                        style: TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     TextField(
                       controller: namaCtrl,
@@ -2639,10 +2655,13 @@ class _PosScreenState extends State<PosScreen> {
                         Expanded(
                           child: TextField(
                             controller: hargaCtrl,
+                            readOnly: isCatalogItem,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
                               labelText: curTipe == ItemType.rental ? 'Tarif Sewa (Rp)' : 'Harga Satuan (Rp)',
                               border: const OutlineInputBorder(),
+                              filled: isCatalogItem,
+                              fillColor: isCatalogItem ? const Color(0xFFF1F5F9) : null,
                             ),
                           ),
                         ),
@@ -2727,9 +2746,11 @@ class _PosScreenState extends State<PosScreen> {
               ElevatedButton(
                 onPressed: () {
                   final newNama = namaCtrl.text.trim();
-                  final newHarga = double.tryParse(hargaCtrl.text) ?? item.customHarga;
+                  final newHarga = isCatalogItem
+                      ? item.customHarga
+                      : (double.tryParse(hargaCtrl.text) ?? item.customHarga);
                   final newQty = int.tryParse(qtyCtrl.text) ?? item.kuantitas;
-                  final newDurasi = int.tryParse(durasiCtrl.text) ?? item.durasiSewa;
+                  final newDurasi = (int.tryParse(durasiCtrl.text) ?? item.durasiSewa).clamp(1, 3650);
                   final newDiskon = double.tryParse(diskonItemCtrl.text) ?? 0.0;
 
                   pos.updateCartItem(
@@ -2737,7 +2758,7 @@ class _PosScreenState extends State<PosScreen> {
                     nama: newNama.isNotEmpty ? newNama : item.customNama,
                     harga: newHarga,
                     kuantitas: newQty,
-                    tipe: curTipe,
+                    tipe: isCatalogItem ? item.tipe : curTipe,
                     durasiSewa: newDurasi,
                     unitDurasi: curUnitDurasi,
                     catatan: catatanCtrl.text.trim(),
@@ -2752,7 +2773,14 @@ class _PosScreenState extends State<PosScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      namaCtrl.dispose();
+      hargaCtrl.dispose();
+      qtyCtrl.dispose();
+      durasiCtrl.dispose();
+      catatanCtrl.dispose();
+      diskonItemCtrl.dispose();
+    });
   }
 
   // 3. DIALOG ATUR NAMA PELANGGAN & CATATAN NOTA ORDER

@@ -20,7 +20,7 @@ def _claims(role: str) -> Claims:
     )
 
 
-@pytest.mark.parametrize("role", ["kasir", "admin_gudang"])
+@pytest.mark.parametrize("role", ["kasir", "kepala_gudang", "admin_gudang", "manager", "auditor"])
 def test_non_privileged_roles_blocked_from_ai_bi_endpoints(role: str):
     app.dependency_overrides[get_claims] = lambda: _claims(role)
     app.dependency_overrides[get_db] = lambda: MagicMock()
@@ -46,14 +46,14 @@ def test_build_reply_commits_before_llm_io_and_refunds_on_failure():
     db = MagicMock()
     db.commit.side_effect = lambda: events.append("commit")
 
-    # 1. Sukses: commit reservasi kuota terjadi SEBELUM panggilan generate_reply
+    # 1. Sukses: commit reservasi kuota terjadi SEBELUM panggilan generate_reply,
+    #    dan pembuatan sesi baru ditunda ke Fase 3 agar tidak ada sesi kosong saat LLM gagal.
     exec_results = [
         MagicMock(),  # SET LOCAL lock_timeout
         MagicMock(),  # SET LOCAL statement_timeout
         MagicMock(scalar_one_or_none=MagicMock(return_value=19)),  # UPDATE quota
-        MagicMock(scalar_one=MagicMock(return_value=77)),  # INSERT session
-        MagicMock(mappings=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),  # history
-        MagicMock(),  # INSERT chat_messages
+        MagicMock(scalar_one=MagicMock(return_value=77)),  # Fase 3: INSERT session
+        MagicMock(),  # Fase 3: INSERT chat_messages
     ]
     db.execute.side_effect = exec_results
 
@@ -72,15 +72,13 @@ def test_build_reply_commits_before_llm_io_and_refunds_on_failure():
     assert res["remaining_quota"] == 19
     assert events == ["commit", "llm", "commit"]
 
-    # 2. Gagal LLM: kuota di-refund (+1) setelah ProviderUnavailable
+    # 2. Gagal LLM: kuota di-refund (+1) setelah ProviderUnavailable TANPA membuat orphan chat_session
     refund_sqls: list[str] = []
     db2 = MagicMock()
     exec_results_2 = [
         MagicMock(),  # lock_timeout
         MagicMock(),  # statement_timeout
         MagicMock(scalar_one_or_none=MagicMock(return_value=18)),  # UPDATE quota - 1
-        MagicMock(scalar_one=MagicMock(return_value=78)),  # INSERT session
-        MagicMock(mappings=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))),  # history
         MagicMock(),  # UPDATE quota + 1 (kompensasi)
     ]
 
@@ -103,3 +101,4 @@ def test_build_reply_commits_before_llm_io_and_refunds_on_failure():
             insight_ai.build_reply(db2, _claims("owner"), "Ringkas omzet")
 
     assert any("+ 1" in sql for sql in refund_sqls)
+    assert not any("INSERT INTO chat_sessions" in sql for sql in refund_sqls)

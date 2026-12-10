@@ -1610,9 +1610,9 @@ pub async fn create_qris_payment(
         let insert_res = sqlx::query(
             "INSERT INTO qris_payments
                 (payment_code, owner_id, unit_id, kasir_id, base_amount, unique_code, total_amount,
-                 qris_payload, cart_snapshot, status, expires_at, created_at)
+                 qris_payload, cart_snapshot, status, gobiz_merchant_id, expires_at, created_at)
              VALUES
-                ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', now() + make_interval(secs => $10), now())",
+                ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $11, now() + make_interval(secs => $10), now())",
         )
         .bind(&payment_code)
         .bind(claims.owner_id as i32)
@@ -1624,6 +1624,7 @@ pub async fn create_qris_payment(
         .bind(&dynamic_qris)
         .bind(&snapshot_json)
         .bind(expiry_secs as f64)
+        .bind(merchant_id_opt.as_deref())
         .execute(&state.db)
         .await;
 
@@ -2258,6 +2259,7 @@ pub(crate) async fn finalize_qris_payment(
 struct ActivePendingSession {
     payment_code: String,
     unit_id: i32,
+    unique_code: i32,
     total_amount: Decimal,
     age_seconds: i64,
     access_token_enc: String,
@@ -2286,6 +2288,7 @@ pub fn spawn_qris_watcher(state: Arc<AppState>) {
             let rows: Vec<(
                 String,
                 i32,
+                i32,
                 Decimal,
                 i64,
                 String,
@@ -2294,7 +2297,7 @@ pub fn spawn_qris_watcher(state: Arc<AppState>) {
                 i32,
                 i32,
             )> = match sqlx::query_as(
-                "SELECT q.payment_code, q.unit_id, q.total_amount,
+                "SELECT q.payment_code, q.unit_id, q.unique_code, q.total_amount,
                         EXTRACT(EPOCH FROM (now() - q.created_at))::BIGINT AS age_seconds,
                         c.gobiz_merchant_id, c.access_token_enc, c.refresh_token_enc,
                         c.poll_interval_secs, q.owner_id
@@ -2334,16 +2337,17 @@ pub fn spawn_qris_watcher(state: Arc<AppState>) {
             let mut by_merchant: HashMap<(i32, String), Vec<ActivePendingSession>> = HashMap::new();
             for r in rows {
                 by_merchant
-                    .entry((r.8, r.4.clone()))
+                    .entry((r.9, r.5.clone()))
                     .or_default()
                     .push(ActivePendingSession {
                         payment_code: r.0,
                         unit_id: r.1,
-                        total_amount: r.2,
-                        age_seconds: r.3.max(0),
-                        access_token_enc: r.5,
-                        refresh_token_enc: r.6,
-                        poll_interval_secs: r.7.max(5),
+                        unique_code: r.2,
+                        total_amount: r.3,
+                        age_seconds: r.4.max(0),
+                        access_token_enc: r.6,
+                        refresh_token_enc: r.7,
+                        poll_interval_secs: r.8.max(5),
                     });
             }
 
@@ -2480,10 +2484,15 @@ async fn poll_single_merchant_sessions(
             .await;
 
             let now_utc = Utc::now();
+            let mut consumed_codes: HashSet<String> = HashSet::new();
             for gtx in transactions {
                 if !matches!(gtx.status.as_str(), "SETTLEMENT" | "CAPTURE") {
                     continue;
                 }
+                // Wajib memiliki timestamp transaksi valid agar mutasi lama tanpa waktu tidak melunasi tagihan baru
+                let Some(tx_time) = gtx.transaction_time else {
+                    continue;
+                };
 
                 let claimed: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM qris_payments WHERE gobiz_tx_id = $1)",
@@ -2497,16 +2506,22 @@ async fn poll_single_merchant_sessions(
                 }
 
                 let matched_session = sessions.iter().find(|s| {
+                    if consumed_codes.contains(&s.payment_code) {
+                        return false;
+                    }
                     let amount_match =
                         s.total_amount.round_dp(0) == gtx.amount_rupiah.round_dp(0);
                     if !amount_match {
                         return false;
                     }
                     let created_utc = now_utc - Duration::seconds(s.age_seconds);
-                    match gtx.transaction_time {
-                        Some(tx_time) => tx_time >= created_utc - Duration::seconds(30),
-                        None => true,
-                    }
+                    // Mode nominal pas (unique_code == 0) wajib tx_time >= created_utc (tidak mundur 30 detik)
+                    let min_allowed = if s.unique_code == 0 {
+                        created_utc
+                    } else {
+                        created_utc - Duration::seconds(15)
+                    };
+                    tx_time >= min_allowed
                 });
 
                 if let Some(sess) = matched_session {
@@ -2518,7 +2533,7 @@ async fn poll_single_merchant_sessions(
                         owner_id,
                         sess.unit_id
                     );
-                    if let Err((_, err_msg)) = finalize_qris_payment(
+                    match finalize_qris_payment(
                         &state,
                         &sess.payment_code,
                         Some(gtx.tx_id.clone()),
@@ -2527,11 +2542,16 @@ async fn poll_single_merchant_sessions(
                     )
                     .await
                     {
-                        tracing::warn!(
-                            "Gagal finalisasi otomatis QRIS {}: {}",
-                            sess.payment_code,
-                            err_msg
-                        );
+                        Ok(_) => {
+                            consumed_codes.insert(sess.payment_code.clone());
+                        }
+                        Err((_, err_msg)) => {
+                            tracing::warn!(
+                                "Gagal finalisasi otomatis QRIS {}: {}",
+                                sess.payment_code,
+                                err_msg
+                            );
+                        }
                     }
                 }
             }

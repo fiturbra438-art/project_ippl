@@ -1,5 +1,5 @@
 import 'file_picker_stub.dart'
-    if (dart.library.html) 'file_picker_web.dart' as picker;
+    if (dart.library.js_interop) 'file_picker_web.dart' as picker;
 
 class CsvImportRow {
   final String sku;
@@ -71,11 +71,17 @@ List<String> _splitCsvLine(String line) {
 double? _parseAngka(String raw) {
   final value = raw.trim();
   if (value.isEmpty) return null;
-  if (value.contains(',')) {
+  // Format ribuan Inggris: 15,000 atau 1,250,000.50
+  if (RegExp(r'^-?\d{1,3}(,\d{3})+(\.\d+)?$').hasMatch(value)) {
+    return double.tryParse(value.replaceAll(',', ''));
+  }
+  // Format ribuan Indonesia: 15.000 atau 1.250.000,50
+  if (RegExp(r'^-?\d{1,3}(\.\d{3})+(,\d+)?$').hasMatch(value)) {
     return double.tryParse(value.replaceAll('.', '').replaceAll(',', '.'));
   }
-  if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(value)) {
-    return double.tryParse(value.replaceAll('.', ''));
+  // Format desimal koma sederhana: 15000,50 atau 12,5
+  if (value.contains(',') && !value.contains('.')) {
+    return double.tryParse(value.replaceAll(',', '.'));
   }
   return double.tryParse(value);
 }

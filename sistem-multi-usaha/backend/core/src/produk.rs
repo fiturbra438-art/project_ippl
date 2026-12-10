@@ -772,6 +772,42 @@ pub async fn update_produk(
         )
             .into_response();
     }
+    let edits_master_fields = payload.nama.is_some()
+        || payload.sku.is_some()
+        || payload.harga_beli.is_some()
+        || payload.harga_jual.is_some();
+    if claims.role != "owner" && edits_master_fields {
+        let shared_outside_scope: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM inventories i
+                JOIN business_units bu ON bu.id = i.unit_id
+                WHERE i.product_id = $1
+                  AND bu.owner_id = $2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM user_units uu
+                      WHERE uu.user_id = $3 AND uu.unit_id = i.unit_id
+                  )
+            )",
+        )
+        .bind(id as i32)
+        .bind(claims.owner_id as i32)
+        .bind(claims.user_id as i32)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(true);
+        if shared_outside_scope {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ApiResponse::<ProdukModel> {
+                    status: "error".to_string(),
+                    message: "Produk dipakai di cabang lain di luar wewenang Anda. Hanya Owner yang dapat mengubah data master produk lintas cabang.".to_string(),
+                    data: None,
+                }),
+            )
+                .into_response();
+        }
+    }
     // Stok/min_stok bersifat per-unit: tentukan unit target secara eksplisit.
     let mut target_unit_id: Option<i32> = None;
     if payload.stok.is_some() || payload.min_stok.is_some() {

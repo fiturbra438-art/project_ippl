@@ -1041,6 +1041,11 @@ async fn test_05_refund_partial_full_idempotent_parallel_and_item_types() {
             5,
         )
         .await;
+    sqlx::query("UPDATE products SET kategori = 'rental' WHERE id = $1")
+        .bind(prod_rental as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
     let prod_jasa = h
         .create_product_with_stock(
             owner_id,
@@ -1052,6 +1057,11 @@ async fn test_05_refund_partial_full_idempotent_parallel_and_item_types() {
             50,
         )
         .await;
+    sqlx::query("UPDATE products SET kategori = 'jasa' WHERE id = $1")
+        .bind(prod_jasa as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
 
     let token = h.token_for("owner.refund@test.local", owner_id, "owner", owner_id);
 
@@ -2774,6 +2784,11 @@ async fn test_16_phase2b_qris_decimal_refund_and_hpp() {
     let kamera = h
         .create_product_with_stock(owner, unit, "RNT-1", "Kamera DSLR", 50_000, 100_000, 5)
         .await;
+    sqlx::query("UPDATE products SET kategori = 'rental' WHERE id = $1")
+        .bind(kamera as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
     let t_owner = h.token_for("owner.p2b@test.local", owner, "owner", owner);
 
     // 1. High #17: Float 1e30 dan 1e12 ditolak 400 (tidak jadi Rp 0 atau 500 SQL overflow)
@@ -2886,9 +2901,8 @@ async fn test_16_phase2b_qris_decimal_refund_and_hpp() {
         .await
         .unwrap();
     assert_eq!(void_rental.status(), StatusCode::CREATED);
-    // Aset rental tidak otomatis menambah stok lewat /refund (sesuai kontrak test_05),
-    // namun order rental dibatalkan dan omzet bulan berjalan berkurang.
-    assert_eq!(h.get_stock(unit, kamera).await.0, 3);
+    // HIGH-03: Void transaksi rental aktif membatalkan order DAN mengembalikan stok fisik (3 -> 5).
+    assert_eq!(h.get_stock(unit, kamera).await.0, 5);
     // Order rental menjadi 'cancelled'
     let order_status: String =
         sqlx::query_scalar("SELECT status FROM rental_service_orders WHERE trx_id = $1")
@@ -3637,6 +3651,340 @@ async fn test_18_cross_branch_stock_transfer_request_and_mutasi() {
         .await
         .unwrap();
     assert_eq!(tr_jasa.status(), StatusCode::BAD_REQUEST);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn test_19_priority_security_and_integrity_fixes() {
+    let Some(cluster) =
+        acquire_cluster_or_skip("test_19_priority_security_and_integrity_fixes").await
+    else {
+        return;
+    };
+    std::env::set_var("BILLING_ADMIN_SECRET", "billing-secret-priority-19");
+    let h = TestHarness::spawn(cluster).await;
+    std::env::remove_var("BILLING_ADMIN_SECRET");
+
+    let owner = h
+        .create_owner("Owner Priority", "owner.prio@test.local")
+        .await;
+    let t_owner = h.token_for("owner.prio@test.local", owner, "owner", owner);
+
+    // 1. CRIT-01: upgrade-tier dengan X-Billing-Token sah sukses (RETURNING nama_perusahaan)
+    let upg = h
+        .client
+        .post(format!("{}/api/auth/owner/upgrade-tier", h.base_url))
+        .bearer_auth(&t_owner)
+        .header("x-billing-token", "billing-secret-priority-19")
+        .json(&json!({ "paket_baru": "enterprise" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upg.status(), StatusCode::OK);
+    let upg_json: Value = upg.json().await.unwrap();
+    assert_eq!(upg_json["data"]["paket"], "enterprise");
+    assert_eq!(upg_json["data"]["nama_bisnis"], "PT Test Isolasi");
+
+    let u1 = h.create_unit(owner, "Cabang Alpha").await;
+    let u2 = h.create_unit(owner, "Cabang Beta").await;
+
+    let mgr1 = h
+        .create_employee(
+            owner,
+            "Manager Alpha",
+            "mgr.alpha@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[u1],
+        )
+        .await;
+    let _mgr2 = h
+        .create_employee(
+            owner,
+            "Manager Beta",
+            "mgr.beta@test.local",
+            "PasswordKuat123!",
+            "manager",
+            &[u2],
+        )
+        .await;
+    let kasir1 = h
+        .create_employee(
+            owner,
+            "Kasir Alpha",
+            "kasir.alpha@test.local",
+            "PasswordKuat123!",
+            "kasir",
+            &[u1],
+        )
+        .await;
+    let _kasir2 = h
+        .create_employee(
+            owner,
+            "Kasir Beta",
+            "kasir.beta@test.local",
+            "PasswordKuat123!",
+            "kasir",
+            &[u2],
+        )
+        .await;
+    let t_mgr1 = h.token_for("mgr.alpha@test.local", mgr1, "manager", owner);
+    let t_kasir1 = h.token_for("kasir.alpha@test.local", kasir1, "kasir", owner);
+
+    // 2. CRIT-03: Spoofing tipe='jasa' untuk produk barang tetap potong stok & dicatat sebagai barang
+    let barang = h
+        .create_product_with_stock(owner, u1, "PRIO-BRG", "Beras Premium", 50_000, 75_000, 10)
+        .await;
+    let spoof_res = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir1)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{
+                "produk_id": barang,
+                "jumlah": 3,
+                "tipe": "jasa",
+                "harga_satuan": 1.0
+            }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoof_res.status(), StatusCode::CREATED);
+    let spoof_json: Value = spoof_res.json().await.unwrap();
+    assert_eq!(spoof_json["data"]["jumlah"].as_f64(), Some(225_000.0));
+    assert_eq!(h.get_stock(u1, barang).await.0, 7);
+
+    // CRIT-03: Rental katalog mengalikan harga_jual DB dengan durasi & mengabaikan harga client
+    let rental_prod = h
+        .create_product_with_stock(owner, u1, "PRIO-RNT", "Proyektor HD", 100_000, 50_000, 4)
+        .await;
+    sqlx::query("UPDATE products SET kategori = 'rental' WHERE id = $1")
+        .bind(rental_prod as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let rental_res = h
+        .client
+        .post(format!("{}/api/pos/checkout", h.base_url))
+        .bearer_auth(&t_kasir1)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{
+                "produk_id": rental_prod,
+                "jumlah": 1,
+                "tipe": "barang",
+                "harga_satuan": 100.0,
+                "durasi": 3,
+                "unit_durasi": "jam"
+            }],
+            "metode_pembayaran": "Tunai"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rental_res.status(), StatusCode::CREATED);
+    let rental_json: Value = rental_res.json().await.unwrap();
+    assert_eq!(rental_json["data"]["jumlah"].as_f64(), Some(150_000.0));
+    assert_eq!(h.get_stock(u1, rental_prod).await.0, 3);
+    let rental_trx_id = rental_json["data"]["id"].as_i64().unwrap();
+
+    // 3. HIGH-03: Jika aset rental sudah dikembalikan via /rental/return, void tidak boleh double-restore stok
+    let order_id: i32 = sqlx::query_scalar(
+        "SELECT id FROM rental_service_orders WHERE trx_id = $1 AND order_type = 'rental'",
+    )
+    .bind(rental_trx_id as i32)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let ret = h
+        .client
+        .post(format!("{}/api/pos/rental/return", h.base_url))
+        .bearer_auth(&t_kasir1)
+        .json(&json!({ "order_id": order_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ret.status(), StatusCode::OK);
+    assert_eq!(h.get_stock(u1, rental_prod).await.0, 4);
+
+    let void_after_return = h
+        .client
+        .post(format!("{}/api/transaksi/{rental_trx_id}/refund", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "void": true,
+            "idempotency_key": "void-after-return-prio",
+            "alasan": "Refund setelah aset kembali"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(void_after_return.status(), StatusCode::CREATED);
+    assert_eq!(
+        h.get_stock(u1, rental_prod).await.0,
+        4,
+        "Void setelah aset rental dikembalikan tidak boleh menambah stok dua kali"
+    );
+
+    // 4. HIGH-01 (Opsi A): Manager ditolak 403 di AI Chat, Reallocation, What-If, Audit Logs
+    assert_eq!(
+        h.client
+            .post(format!("{}/api/ai/chat", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .json(&json!({ "message": "Ringkas omzet" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/ai/reallocation", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/audit-logs", h.base_url))
+            .bearer_auth(&t_mgr1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Kasir ditolak 403 di /api/ai/forecast
+    assert_eq!(
+        h.client
+            .get(format!("{}/api/ai/forecast/{u1}", h.base_url))
+            .bearer_auth(&t_kasir1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Manager GET /api/karyawan hanya melihat staf cabang Alpha (tidak melihat mgr2 / kasir2)
+    let mgr_emps: Value = h
+        .client
+        .get(format!("{}/api/karyawan", h.base_url))
+        .bearer_auth(&t_mgr1)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mgr_emp_emails: Vec<&str> = mgr_emps["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["email"].as_str())
+        .collect();
+    assert_eq!(mgr_emp_emails, vec!["kasir.alpha@test.local"]);
+
+    // Manager tidak boleh mengubah master produk jika produk juga ada di cabang lain (u2)
+    sqlx::query("INSERT INTO inventories (unit_id, product_id, qty, min_stock) VALUES ($1, $2, 5, 2)")
+        .bind(u2 as i32)
+        .bind(barang as i32)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let mgr_edit_shared = h
+        .client
+        .put(format!("{}/api/produk/{barang}", h.base_url))
+        .bearer_auth(&t_mgr1)
+        .json(&json!({ "harga_jual": 99_000.0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mgr_edit_shared.status(), StatusCode::FORBIDDEN);
+
+    // 5. HIGH-02: Dua unit dengan gobiz_merchant_id sama tidak boleh punya pending QRIS nominal sama
+    let static_body = "00020101021126610014COM.GO-JEK.WWW01189360091431234567890210G1234567890303UMI51440014ID.CO.QRIS.WWW0215ID10200123456780303UMI5204581253033605802ID5912WARUNG MAJU6007JAKARTA6105123456304";
+    let static_qris = format!(
+        "{}{}",
+        static_body,
+        core_backend::qris_emv::crc16_ccitt(static_body.as_bytes())
+    );
+    for uid in [u1, u2] {
+        let _ = h
+            .client
+            .put(format!("{}/api/usaha/{uid}/qris-config", h.base_url))
+            .bearer_auth(&t_owner)
+            .json(&json!({ "qris_static_string": static_qris }))
+            .send()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE unit_gobiz_configs SET gobiz_merchant_id = 'MERCH-SHARED-1' WHERE unit_id = $1")
+            .bind(uid as i32)
+            .execute(&h.pool)
+            .await
+            .unwrap();
+    }
+    let q1 = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u1,
+            "items": [{ "nama": "Tagihan A", "jumlah": 1, "tipe": "jasa", "harga_satuan": 25000.0 }],
+            "use_unique_code": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(q1.status(), StatusCode::CREATED);
+    let q2 = h
+        .client
+        .post(format!("{}/api/pos/qris/create", h.base_url))
+        .bearer_auth(&t_owner)
+        .json(&json!({
+            "unit_id": u2,
+            "items": [{ "nama": "Tagihan B", "jumlah": 1, "tipe": "jasa", "harga_satuan": 25000.0 }],
+            "use_unique_code": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(q2.status(), StatusCode::CONFLICT);
+
+    // 6. HIGH-08: Laporan keuangan menyertakan performa_unit & rincian_pengeluaran_per_kategori
+    sqlx::query(
+        "INSERT INTO cash_flows (unit_id, jenis, kategori, jumlah, tanggal)
+         VALUES ($1, 'keluar', 'Listrik & Air', 40000, CURRENT_DATE)",
+    )
+    .bind(u1 as i32)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let lap: Value = h
+        .client
+        .get(format!("{}/api/laporan/keuangan", h.base_url))
+        .bearer_auth(&t_owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let perf = lap["data"]["performa_unit"]
+        .as_array()
+        .expect("performa_unit wajib ada");
+    assert_eq!(perf.len(), 1);
+    assert_eq!(perf[0]["nama_unit"], "Cabang Alpha");
+    assert_eq!(perf[0]["pemasukan"].as_f64(), Some(225_000.0));
+    assert_eq!(perf[0]["pengeluaran"].as_f64(), Some(40_000.0));
+    assert_eq!(perf[0]["laba_bersih"].as_f64(), Some(185_000.0));
 
     h.teardown().await;
 }

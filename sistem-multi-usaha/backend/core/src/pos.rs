@@ -487,40 +487,63 @@ pub(crate) async fn prepare_checkout_items(
             ));
         }
 
-        let tipe_item = it
+        let client_tipe = it
             .tipe
             .clone()
             .unwrap_or_else(|| "barang".to_string())
             .to_lowercase();
-        if !["barang", "rental", "jasa"].contains(&tipe_item.as_str()) {
+        if !["barang", "rental", "jasa"].contains(&client_tipe.as_str()) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!(
                     "Tipe item '{}' tidak valid. Pilihan: barang, rental, jasa.",
-                    tipe_item
+                    client_tipe
                 ),
+            ));
+        }
+
+        let durasi = it.durasi.unwrap_or(1);
+        if !(1..=3650).contains(&durasi) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Durasi sewa/layanan harus antara 1 sampai 3650.".to_string(),
             ));
         }
 
         let prod_id_opt = it.produk_id.filter(|&id| id > 0);
 
-        let (harga_final, nama_final) = if let Some(pid) = prod_id_opt {
-            let info_server: Option<(rust_decimal::Decimal, String, i32)> = sqlx::query_as(
-                "SELECT p.harga_jual, p.nama, (i.qty - i.reserved_qty) AS stok_bebas
-                 FROM products p
-                 JOIN inventories i ON i.product_id = p.id
-                 WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
-            )
-            .bind(pid as i32)
-            .bind(owner_id as i32)
-            .bind(unit_id as i32)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
+        let (harga_final, nama_final, tipe_item) = if let Some(pid) = prod_id_opt {
+            let info_server: Option<(rust_decimal::Decimal, String, Option<String>, i32)> =
+                sqlx::query_as(
+                    "SELECT p.harga_jual, p.nama, p.kategori, (i.qty - i.reserved_qty) AS stok_bebas
+                     FROM products p
+                     JOIN inventories i ON i.product_id = p.id
+                     WHERE p.id = $1 AND p.owner_id = $2 AND i.unit_id = $3",
+                )
+                .bind(pid as i32)
+                .bind(owner_id as i32)
+                .bind(unit_id as i32)
+                .fetch_optional(&state.db)
+                .await
+                .unwrap_or(None);
 
             match info_server {
-                Some((harga_db, nama_db, stok_bebas)) => {
-                    if verify_stock && matches!(tipe_item.as_str(), "barang" | "rental") {
+                Some((harga_db, nama_db, kategori_db, stok_bebas)) => {
+                    // Tipe item katalog selalu diturunkan dari master DB `products.kategori`
+                    // untuk mencegah manipulasi `tipe: "jasa"` guna melewati pemotongan stok.
+                    let db_tipe = match kategori_db
+                        .as_deref()
+                        .unwrap_or("barang")
+                        .trim()
+                        .to_lowercase()
+                        .as_str()
+                    {
+                        "jasa" => "jasa".to_string(),
+                        "rental" => "rental".to_string(),
+                        _ => "barang".to_string(),
+                    };
+
+                    if verify_stock && matches!(db_tipe.as_str(), "barang" | "rental") {
                         let req_qty = stock_requirements.entry(pid).or_insert(0);
                         *req_qty = req_qty.checked_add(it.jumlah).ok_or_else(|| {
                             (
@@ -540,9 +563,14 @@ pub(crate) async fn prepare_checkout_items(
                     }
 
                     // Untuk produk katalog (produk_id valid), harga selalu mengikuti master DB untuk mencegah price tampering.
-                    // Potongan harga resmi diberikan melalui kolom `diskon` / `diskon_nominal`.
+                    // Untuk item rental katalog, kalikan dengan durasi agar konsisten dengan tampilan POS & struk.
+                    let harga_efektif = if db_tipe == "rental" {
+                        harga_db * rust_decimal::Decimal::from(durasi)
+                    } else {
+                        harga_db
+                    };
                     let nama_item = it.nama.clone().unwrap_or(nama_db);
-                    (harga_db, nama_item)
+                    (harga_efektif, nama_item, db_tipe)
                 }
                 None => {
                     return Err((
@@ -562,8 +590,8 @@ pub(crate) async fn prepare_checkout_items(
             let n = it
                 .nama
                 .clone()
-                .unwrap_or_else(|| format!("Layanan {}", tipe_item.to_uppercase()));
-            (h, n)
+                .unwrap_or_else(|| format!("Layanan {}", client_tipe.to_uppercase()));
+            (h, n, client_tipe)
         };
 
         let diskon_item = match it.diskon {
@@ -578,7 +606,7 @@ pub(crate) async fn prepare_checkout_items(
             "qty": it.jumlah,
             "harga_satuan": harga_final,
             "diskon": diskon_item,
-            "durasi": it.durasi.unwrap_or(1),
+            "durasi": durasi,
             "unit_durasi": it.unit_durasi.clone().unwrap_or_else(|| "jam".to_string()),
             "catatan": it.catatan.clone().unwrap_or_default()
         }));
@@ -1545,19 +1573,53 @@ pub async fn refund_transaksi(
             }
 
             if payload.void && item_type.eq_ignore_ascii_case("rental") {
-                sqlx::query(
+                let cancelled_rentals: Vec<(Option<i32>, i32)> = sqlx::query_as(
                     "UPDATE rental_service_orders
                      SET status = 'cancelled', actual_end_time = now()
                      WHERE trx_id = $1
                        AND order_type = 'rental'
                        AND status IN ('active', 'overdue')
-                       AND ($2::INT IS NULL OR product_id = $2)",
+                       AND ($2::INT IS NULL OR product_id = $2)
+                     RETURNING product_id, qty",
                 )
                 .bind(id as i32)
                 .bind(product_id)
-                .execute(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+                for (r_pid, r_qty) in cancelled_rentals {
+                    if let Some(pid) = r_pid.filter(|v| *v > 0) {
+                        if r_qty > 0 {
+                            let inv_id: i32 = sqlx::query_scalar(
+                                "INSERT INTO inventories (unit_id, product_id, qty, min_stock)
+                                 VALUES ($1, $2, $3, 5)
+                                 ON CONFLICT (unit_id, product_id)
+                                 DO UPDATE SET qty = inventories.qty + EXCLUDED.qty
+                                 RETURNING id",
+                            )
+                            .bind(unit_id)
+                            .bind(pid)
+                            .bind(r_qty)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                            sqlx::query(
+                                "INSERT INTO stock_movements
+                                 (inventory_id, tipe, qty, tanggal, unit_tujuan_id, dicatat_oleh,
+                                  status, waktu_terima, created_at)
+                                 VALUES ($1, 'masuk', $2, now(), $3, $4, 'diterima', now(), now())",
+                            )
+                            .bind(inv_id)
+                            .bind(r_qty)
+                            .bind(unit_id)
+                            .bind(claims.user_id as i32)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                        }
+                    }
+                }
             }
 
             refund_items.push(RefundItemModel {
