@@ -18,7 +18,8 @@ VPS_DIR="${VPS_DIR:-/opt/multi-usaha}"
 APP_URL="${APP_URL:-https://multi-usaha.my.id}"
 BACKEND_URL="${BACKEND_URL:-${APP_URL}/api}"
 
-SSH_OPTS=(-p "${VPS_PORT}" -o ConnectTimeout=10)
+SSH_OPTS=(-p "${VPS_PORT}" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=6)
+RSYNC_SSH="ssh -p ${VPS_PORT} -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=6"
 SSH_TARGET="${VPS_USER}@${VPS_HOST}"
 COMPOSE_CMD="docker compose -f docker-compose.yml -f docker-compose.tunnel.yml"
 
@@ -62,14 +63,14 @@ build_web() {
 
 sync_web() {
     echo "[2/2] Mengirim build/web ke ${SSH_TARGET}:${VPS_DIR}..."
-    rsync -avz --delete -e "ssh -p ${VPS_PORT}" \
+    rsync -avz --delete -e "${RSYNC_SSH}" \
         "${FRONTEND_DIR}/build/web/" \
         "${SSH_TARGET}:${VPS_DIR}/sistem-multi-usaha/frontend/build/web/"
 }
 
 sync_repo() {
     echo "[INFO] Menyinkronkan kode repo ke VPS (.env VPS dilindungi)..."
-    rsync -avz -e "ssh -p ${VPS_PORT}" \
+    rsync -avz -e "${RSYNC_SSH}" \
         --exclude '.env' \
         --exclude 'target' \
         --exclude 'venv' \
